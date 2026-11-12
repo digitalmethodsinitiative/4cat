@@ -757,7 +757,7 @@ config_definition = {
     },
     "image-visuals.max_images": {
         "type": UserInput.OPTION_TEXT,
-        "default": 1000,
+        "default": 1_000,
         "coerce_type": int,
         "help": "Maximum images to show",
         "tooltip": "Maximum number of images to show in the image visualization tab of a dataset. This is to prevent "
@@ -765,7 +765,7 @@ config_definition = {
     },
     "embeddings.max_embeddings": {
         "type": UserInput.OPTION_TEXT,
-        "default": 100000,
+        "default": 500_000,
         "coerce_type": int,
         "help": "Maximum embeddings to analyse",
         "tooltip": "Maximum number of embeddings a single processor may read into memory at once, e.g. for clustering, "
