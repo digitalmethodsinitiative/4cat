@@ -2627,3 +2627,45 @@ def test_the_nearest_ancestor_with_sheets_wins(tmp_path):
     parent._children = [near_thumbnails, embeddings]
 
     assert list(EmbeddingMap.find_sprite_datasets(embeddings)) == ["near-sprite"]
+
+
+def test_a_picture_that_fails_to_decode_is_skipped_rather_than_fatal(tmp_path):
+    """
+    Tile sizes are read from headers so the pictures need not all be held at
+    once, but a header can read cleanly while the pixels behind it are cut off.
+    Such a file is skipped when it is pasted, and the sheet is still made.
+    """
+    import io
+    import json
+    import zipfile
+    from PIL import Image
+    from processors.visualisation.media_sprite import MediaSprite
+
+    # a pattern rather than a flat colour, so that the compressed pixel data is
+    # much larger than the header and can be cut without damaging it
+    pattern = bytes(((x * 37 + y * 101) % 256) for y in range(128) for x in range(128) for _ in range(3))
+    buffer = io.BytesIO()
+    Image.frombytes("RGB", (128, 128), pattern).save(buffer, "JPEG", quality=95)
+    picture = buffer.getvalue()
+
+    path = tmp_path / "truncated.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        for index in range(4):
+            archive.writestr(f"a/good{index}.jpeg", picture)
+        # the header intact, the pixel data cut short
+        archive.writestr("a/cut.jpeg", picture[:int(len(picture) * 0.7)])
+        archive.writestr(".metadata.json", json.dumps({
+            "https://example.org/clip.mp4": {"success": True, "post_ids": ["p1"],
+                                             "files": [{"filename": "clip.mp4", "success": True}]},
+        }))
+
+    dataset = pack_sheet(tmp_path, path, name="truncatedsheet", tile_size=40)
+    sprite = MediaSprite.read_sprite(dataset)
+
+    assert dataset.error is None
+    assert len(sprite["tiles"]) == 4
+    assert not [tile for tile in sprite["tiles"] if "cut" in tile]
+    assert any("cut.jpeg" in line for line in dataset.logs)
+    # the grid was laid out for all five, so the header pass accepted the cut
+    # file and only the pass that decodes it turned it away
+    assert sprite["cols"] == 3

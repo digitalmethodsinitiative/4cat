@@ -78,7 +78,12 @@ class MediaSprite(BasicProcessor):
         sources = self.source_filenames(source_metadata)
 
         self.dataset.update_status("Reading thumbnails")
+
+        # determine the size of the smallest image first!
+        # tile size is not known until every picture's size has been seen,
+        # let's not store the whole image archive in memory at once
         tiles = []
+        smallest = None
         unreadable = 0
         staging_area = self.dataset.get_staging_area()
 
@@ -92,14 +97,17 @@ class MediaSprite(BasicProcessor):
 
             member = self.member_name(path, staging_area)
             try:
+                # opening a picture reads its header, not its pixels, so this
+                # pass costs one file handle rather than one bitmap
                 with Image.open(path) as image:
-                    thumbnail = image.convert("RGB")
+                    shortest = min(image.size)
             except (UnidentifiedImageError, OSError) as e:
                 self.dataset.log(f"Skipping {path.name}: {e}")
                 unreadable += 1
                 continue
 
-            tiles.append((sources.get(member, member), member, thumbnail))
+            smallest = shortest if smallest is None else min(smallest, shortest)
+            tiles.append((sources.get(member, member), member, path))
 
         if not tiles:
             self.dataset.finish_with_error("None of the pictures could be read, so there is no sheet to make.")
@@ -107,7 +115,6 @@ class MediaSprite(BasicProcessor):
 
         # the smallest image determines the file overall thumbnail size
         requested = self.parameters.get("tile_size", 48)
-        smallest = min(min(thumbnail.size) for _, _, thumbnail in tiles)
         size = min(requested, smallest)
         if size != requested:
             self.dataset.log(f"Using {size}px tiles rather than {requested}px: the smallest picture is {smallest}px")
@@ -120,17 +127,33 @@ class MediaSprite(BasicProcessor):
         sheet = Image.new("RGB", (columns * size, rows * size), (255, 255, 255))
         index, files = {}, {}
         collisions, position = 0, 0
-        for source_name, member, thumbnail in tiles:
+        for source_name, member, path in tiles:
+            if self.interrupted:
+                raise ProcessorInterruptedException("Interrupted while merging thumbnails")
+
             if source_name in index:
                 collisions += 1
                 continue
 
-            if thumbnail.size != (size, size):
-                thumbnail = ImageOps.fit(thumbnail, (size, size), method=Image.LANCZOS)
+            try:
+                with Image.open(path) as image:
+                    thumbnail = image.convert("RGB")
+                    if thumbnail.size != (size, size):
+                        thumbnail = ImageOps.fit(thumbnail, (size, size), method=Image.LANCZOS)
+            except (UnidentifiedImageError, OSError) as e:
+                # a header can read cleanly while the pixels behind it are
+                # truncated, so this can still fail after the pass above
+                self.dataset.log(f"Skipping {path.name}: {e}")
+                unreadable += 1
+                continue
+
             sheet.paste(thumbnail, ((position % columns) * size, (position // columns) * size))
             index[source_name] = position
             files[source_name] = member
             position += 1
+
+            if position % 500 == 0:
+                self.dataset.update_progress(position / len(tiles))
 
         buffer = io.BytesIO()
         sheet.save(buffer, "JPEG", quality=self.parameters.get("quality", 70), optimize=True)

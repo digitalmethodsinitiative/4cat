@@ -133,109 +133,106 @@ class MediaThumbnails(BasicProcessor):
                           or self.source_dataset.key),
         )
 
-        def provenance(source_name):
+        def get_post_id_and_urls(source_name):
             """The post IDs and URL the media file with this name came from."""
             entry = source_metadata.get_entry(source_name) if source_metadata else None
             return (entry.get("post_ids", []) if entry else []), (entry.get("url") if entry else None)
 
-        thumbnails = []
+        files = {}
+        written = 0
         processed = 0
         skipped = 0
         below_threshold = 0
         needed_ffmpeg = 0
 
         self.dataset.update_status("Extracting thumbnails")
-        for item in self.source_dataset.iterate_items(self, staging_area=staging_area, immediately_delete=False):
-            if self.interrupted:
-                raise ProcessorInterruptedException("Interrupted while extracting thumbnails")
 
-            if processed >= max_processed:
-                break
-
-            media_path = item.file if hasattr(item, "file") else None
-            if not media_path:
-                continue
-
-            if allowed is not None and media_path.name not in allowed:
-                below_threshold += 1
-                continue
-
-            processed += 1
-            if processed % 25 == 0 or processed == 1:
-                self.dataset.update_status(f"Extracting thumbnail {processed:,}/{max_processed:,} "
-                                           f"({media_path.name})")
-                self.dataset.update_progress(processed / max_processed)
-
-            is_video = media_path.suffix.lower() in VIDEO_SUFFIXES
-            if is_video and not ffmpeg:
-                needed_ffmpeg += 1
-                skipped += 1
-                post_ids, url = provenance(media_path.name)
-                metadata.add_failure(post_ids=post_ids, url=url, reason="ffmpeg_unavailable",
-                                     reason_description="a video needs ffmpeg to take a frame from, and ffmpeg is "
-                                                        "not available",
-                                     extra={"source_filename": media_path.name})
-                continue
-
-            reason_description = "the file could not be read as an image or video"
-            try:
-                thumbnail = self.make_thumbnail(media_path, size, is_video, ffmpeg, ffprobe)
-            except ProcessorInterruptedException:
-                raise
-            except Exception as e:
-                self.dataset.log(f"Skipping {media_path.name}: {e}")
-                thumbnail = None
-                reason_description = str(e)
-
-            if thumbnail is None:
-                skipped += 1
-                post_ids, url = provenance(media_path.name)
-                metadata.add_failure(post_ids=post_ids, url=url, reason="thumbnail_failed",
-                                     reason_description=reason_description,
-                                     extra={"source_filename": media_path.name})
-                continue
-
-            thumbnails.append((media_path.name, thumbnail))
-
-        if not thumbnails:
-            self.dataset.finish_with_error("None of the media files could be read, so there is nothing to show.")
-            return
-
-        self.dataset.update_status(f"Writing {len(thumbnails):,} thumbnails")
+        # iterate over the archive instead of storing all images in memory
         with zipfile.ZipFile(self.dataset.get_results_path(), "w", zipfile.ZIP_DEFLATED) as archive:
-            files = {}
-            for source_name, thumbnail in thumbnails:
-                member = f"{THUMBNAIL_FOLDER}/{self.thumbnail_name(source_name, files)}"
+            for item in self.source_dataset.iterate_items(self, staging_area=staging_area, immediately_delete=False):
+                if self.interrupted:
+                    raise ProcessorInterruptedException("Interrupted while extracting thumbnails")
+
+                if processed >= max_processed:
+                    break
+
+                media_path = item.file if hasattr(item, "file") else None
+                if not media_path:
+                    continue
+
+                if allowed is not None and media_path.name not in allowed:
+                    below_threshold += 1
+                    continue
+
+                processed += 1
+                if processed % 25 == 0 or processed == 1:
+                    self.dataset.update_status(f"Extracting thumbnail {processed:,}/{max_processed:,} "
+                                               f"({media_path.name})")
+                    self.dataset.update_progress(processed / max_processed)
+
+                is_video = media_path.suffix.lower() in VIDEO_SUFFIXES
+                if is_video and not ffmpeg:
+                    needed_ffmpeg += 1
+                    skipped += 1
+                    post_ids, url = get_post_id_and_urls(media_path.name)
+                    metadata.add_failure(post_ids=post_ids, url=url, reason="ffmpeg_unavailable",
+                                         reason_description="a video needs ffmpeg to take a frame from, and ffmpeg is "
+                                                            "not available",
+                                         extra={"source_filename": media_path.name})
+                    continue
+
+                reason_description = "the file could not be read as an image or video"
+                try:
+                    thumbnail = self.make_thumbnail(media_path, size, is_video, ffmpeg, ffprobe)
+                except ProcessorInterruptedException:
+                    raise
+                except Exception as e:
+                    self.dataset.log(f"Skipping {media_path.name}: {e}")
+                    thumbnail = None
+                    reason_description = str(e)
+
+                if thumbnail is None:
+                    skipped += 1
+                    post_ids, url = get_post_id_and_urls(media_path.name)
+                    metadata.add_failure(post_ids=post_ids, url=url, reason="thumbnail_failed",
+                                         reason_description=reason_description,
+                                         extra={"source_filename": media_path.name})
+                    continue
+
+                member = f"{THUMBNAIL_FOLDER}/{self.thumbnail_name(media_path.name, files)}"
                 single = io.BytesIO()
                 thumbnail.save(single, "JPEG", quality=80, optimize=True)
                 archive.writestr(member, single.getvalue())
-                files[source_name] = member
+                files[media_path.name] = member
+                written += 1
 
-                # keyed by the path inside this archive, as the schema expects.
-                # `source_filename` is what a sprite sheet made from this
-                # archive keys its tiles by, so it has to be recorded here
-                post_ids, url = provenance(source_name)
+                post_ids, url = get_post_id_and_urls(media_path.name)
                 metadata.add_item(member, post_ids=post_ids, url=url,
-                                  extra={"source_filename": source_name})
+                                  extra={"source_filename": media_path.name})
 
-            # written to the staging area first, so that it is validated and
-            # fully on disk before it goes into the archive
-            metadata_file = metadata.write(staging_area)
-            archive.write(metadata_file, metadata_file.name)
+            if written:
+                # written to the staging area first, so that it is validated and
+                # fully on disk before it goes into the archive
+                metadata_file = metadata.write(staging_area)
+                archive.write(metadata_file, metadata_file.name)
 
-        status = f"Extracted {len(thumbnails):,} thumbnails at {size}px"
+        if not written:
+            self.dataset.finish_with_error("None of the media files could be read, so there is nothing to show.")
+            return
+
+        status = f"Extracted {written:,} thumbnails at {size}px"
         if below_threshold:
             status += f", left out {below_threshold:,} files from posts with '{min_column}' below {min_value:g}"
         if needed_ffmpeg:
             self.dataset.finish_with_warning(
-                len(thumbnails), f"{status}. {needed_ffmpeg:,} videos were skipped because ffmpeg is not available.")
+                written, f"{status}. {needed_ffmpeg:,} videos were skipped because ffmpeg is not available.")
             return
 
         if skipped:
             status += f", skipped {skipped:,} unreadable files"
 
         self.dataset.update_status(status, is_final=True)
-        self.dataset.finish(len(thumbnails))
+        self.dataset.finish(written)
 
     @staticmethod
     def thumbnail_name(source_name: str, taken: dict) -> str:
