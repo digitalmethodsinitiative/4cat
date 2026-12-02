@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlparse, parse_qs
 
 from backend.lib.search import Search
-from common.lib.item_mapping import MappedItem
+from common.lib.item_mapping import MappedItem, MissingMappedField
 from common.lib.helpers import readable_url
 
 
@@ -100,11 +100,11 @@ class SearchTikTok(Search):
             "is_paid_partnership": "yes" if post.get("adAuthorization") else "no",
             "is_sensitive": "yes" if post.get("maskType") == 3 else "no",
             "is_photosensitive": "yes" if post.get("maskType") == 4 else "no",
-            "music_name": post["music"]["title"],
-            "music_id": post["music"]["id"],
-            "music_url": post["music"].get("playUrl", ""),
-            "music_thumbnail": post["music"].get("coverLarge", ""),
-            "music_author": post["music"].get("authorName", ""),
+            "music_name": post["music"]["title"] if post.get("music") else MissingMappedField(""),
+            "music_id": post["music"]["id"] if post.get("music") else MissingMappedField(""),
+            "music_url": post["music"].get("playUrl", "") if post.get("music") else MissingMappedField(""),
+            "music_thumbnail": post["music"].get("coverLarge", "") if post.get("music") else MissingMappedField(""),
+            "music_author": post["music"].get("authorName", "") if post.get("music") else MissingMappedField(""),
             "video_url": post["video"].get("downloadAddr", ""),
             "tiktok_url": "https://www.tiktok.com/@%s/video/%s" % (user_nickname, post["id"]),
             "thumbnail_url": thumbnail_url,
