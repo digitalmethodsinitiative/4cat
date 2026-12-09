@@ -610,7 +610,7 @@ config_definition = {
         "type": UserInput.OPTION_MULTI_OPTION,
         "default": {
             "thirdparty-models": {
-                "name": "Third-party APIs (OpenAI, Google, Claude, Mistral, etc)",
+                "name": "Third-party models", # this has to reduce to the key "thirdparty-models" via dict_key below on save (2026-12-09: the _id key below is not currently sufficient for this)
                 "type": "thirdparty",
                 "url": "",
                 "auth_header": "",

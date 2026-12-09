@@ -86,7 +86,13 @@ class LLMPrompter(BasicProcessor):
 
         models_option = {}
         for key, value in {k: v for k, v in available_models.items() if k in enabled_model_ids}.items():
-            server = servers[value["server"]]
+            server = servers.get(value["server"])
+            if not server:
+                # the server this model belongs to is no longer configured, so
+                # the model cannot be used; it will disappear from the enabled
+                # list when the model list is next refreshed
+                continue
+
             if server["name"] not in models_option:
                 models_option[server["name"]] = {}
 
