@@ -9,7 +9,7 @@ from datetime import datetime
 
 from backend.lib.search import Search
 from common.lib.helpers import strip_tags
-from common.lib.item_mapping import MappedItem, MissingMappedField
+from common.lib.item_mapping import MappedItem
 from common.lib.helpers import readable_url
 
 
@@ -336,10 +336,10 @@ class SearchTwitterViaZeeschuimer(Search):
             "quote_body": quoted_tweet["details"]["full_text"] if quoted_tweet else "",
             "quote_images": ",".join(quoted_media[0]),
             "quote_videos": ",".join(quoted_media[1]),
-            "is_quote_withheld": MissingMappedField(""), # todo: add
+            "is_quote_withheld": "", # todo: add / not sure this is still included
             "is_reply": "yes" if str(tweet["legacy"]["conversation_id_str"]) != tweet_id else "no",
             "replied_author": user_replied["core"]["screen_name"] if replied_tweet else "",
-            "is_withheld": MissingMappedField(""), # todo: add
+            "is_withheld": "", # todo: add / not sure this is still included
             "hashtags": ",".join([h["text"] for h in tweet["details"].get("hashtag_entities", [])]),
             "urls": ",".join([url.get("expanded_url", url.get("display_url", url["url"])) for url in tweet.get("url_entities", [])]),
             "images": ",".join(tweet_media[0]),
