@@ -22,6 +22,10 @@
                 {% set outerloop = loop %}
                 {% set last_index = outerloop.index %}
                 <li class="form-multi-option-option" data-multi-option-index="{{ outerloop.index }}">
+                    {% if settings.keyed %}
+                        {# submitted along with the item's values so it keeps the identifier it is stored under; empty for the item being added, which is given a new one #}
+                        <input type="hidden" name="option-{{ option }}-{{ outerloop.index }}-_id" value="{{ item.get('_id', '') }}" data-default="">
+                    {% endif %}
                     {% for sub_option, sub_settings in settings.options.items() %}
                         {% do sub_settings.update({"original_default": sub_settings.default, "default": item[sub_option]}) %}
                         {% set sub_option = option ~ "-" ~ outerloop.index ~ "-" ~ sub_option %}
