@@ -9,7 +9,7 @@ from datetime import datetime
 
 from backend.lib.search import Search
 from common.lib.helpers import strip_tags
-from common.lib.item_mapping import MappedItem
+from common.lib.item_mapping import MappedItem, MissingMappedField
 from common.lib.helpers import readable_url
 
 
@@ -42,6 +42,8 @@ class SearchTwitterViaZeeschuimer(Search):
     @staticmethod
     def map_item(item):
 
+        if item.get("rest_id") and "details" in item:
+            return MappedItem(SearchTwitterViaZeeschuimer.map_item_modern2026(item))
         if item.get("rest_id"):
             return MappedItem(SearchTwitterViaZeeschuimer.map_item_modern(item))
         elif item.get("type") == "adaptive":
@@ -272,6 +274,83 @@ class SearchTwitterViaZeeschuimer(Search):
         }
 
     @staticmethod
+    def map_item_modern2026(tweet):
+        """
+        Map item according to the updated Nov 2026 schema
+
+        :param dict tweet:
+        :return dict:
+        """
+        tweet_id = tweet["rest_id"]
+        timestamp = datetime.fromtimestamp(int(tweet["details"]["created_at_ms"]) / 1000)
+
+        quoted_tweet = tweet["quoted_tweet_results"]["result"] if tweet.get("quoted_tweet_results") else {}
+        replied_tweet = tweet["reply_to_results"] if tweet.get("reply_to_results") else {}
+        reposted_tweet = tweet["legacy"]["retweeted_status_results"]["result"] if tweet["legacy"].get("retweeted_status_results") else {}
+
+        # this happens if there are restrictions like 'only some accounts can reply'
+        quoted_tweet = quoted_tweet.get("tweet", quoted_tweet)
+        replied_tweet = replied_tweet.get("tweet", replied_tweet)
+        reposted_tweet = reposted_tweet.get("tweet", reposted_tweet)
+
+        user_author = tweet["core"]["user_results"]["result"]
+        user_quoted = quoted_tweet["core"]["user_results"]["result"] if quoted_tweet else {}
+        user_replied = tweet["reply_to_user_results"]["result"] if replied_tweet else {}
+        user_reposted = reposted_tweet["core"]["user_results"]["result"] if reposted_tweet else {}
+
+        tweet_media = SearchTwitterViaZeeschuimer.get_media(tweet)
+        quoted_media = SearchTwitterViaZeeschuimer.get_media(quoted_tweet) if quoted_tweet else [[], []]
+
+        return {
+            "collected_from_url": readable_url(tweet.get("__import_meta", {}).get("source_platform_url", "")),  # Zeeschuimer metadata
+            "id": tweet_id,
+            "thread_id": tweet["legacy"]["conversation_id_str"],
+            "timestamp": timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+            "unix_timestamp": int(timestamp.timestamp()),
+            "link": f"https://x.com/{user_author['core']['screen_name']}/status/{tweet_id}",
+            "body": tweet["details"].get("full_text"),
+            "author": user_author["core"]["screen_name"],
+            "author_fullname": user_author["core"]["name"],
+            "author_id": user_author["rest_id"],
+            "author_avatar_url": user_author["avatar"]["image_url"],
+            "author_banner_url": "", # not in data
+            "author_followers": user_author["relationship_counts"]["followers"],
+            "author_following": user_author["relationship_counts"]["following"],
+            "author_bio": user_author["profile_bio"]["description"],
+            "author_location": user_author["location"]["location"],
+            "verified": user_author.get("verification").get("verified_type", "blue") if user_author.get("verification") else "",
+            "source": "",  # device this was posted with, no longer in the data
+            "language_guess": tweet["legacy"].get("lang"),
+            "possibly_sensitive": "yes" if tweet["legacy"].get("possibly_sensitive") else "no",
+            "retweet_count": tweet["counts"]["retweet_count"],
+            "reply_count": tweet["counts"]["reply_count"],
+            "like_count": tweet["counts"]["favorite_count"],
+            "quote_count": tweet["counts"]["quote_count"],
+            "impression_count": tweet["views"]["count"],
+            "is_retweet": "yes" if reposted_tweet else "no",
+            "is_promoted": "yes" if tweet.get("is_promoted") else "no",
+            "retweeted_user": user_reposted["core"]["screen_name"] if reposted_tweet else "",
+            "is_quote_tweet": "yes" if quoted_tweet else "no",
+            "quote_tweet_id": quoted_tweet["rest_id"] if quoted_tweet else "",
+            "quote_author": user_quoted["core"]["screen_name"] if quoted_tweet else "",
+            "quote_body": quoted_tweet["details"]["full_text"] if quoted_tweet else "",
+            "quote_images": ",".join(quoted_media[0]),
+            "quote_videos": ",".join(quoted_media[1]),
+            "is_quote_withheld": MissingMappedField(""), # todo: add
+            "is_reply": "yes" if str(tweet["legacy"]["conversation_id_str"]) != tweet_id else "no",
+            "replied_author": user_replied["core"]["screen_name"] if replied_tweet else "",
+            "is_withheld": MissingMappedField(""), # todo: add
+            "hashtags": ",".join([h["text"] for h in tweet["details"].get("hashtag_entities", [])]),
+            "urls": ",".join([url.get("expanded_url", url.get("display_url", url["url"])) for url in tweet.get("url_entities", [])]),
+            "images": ",".join(tweet_media[0]),
+            "videos": ",".join(tweet_media[1]),
+            "mentions": ",".join([mention["screen_name"] for mention in tweet.get("mention_entities", [])]),
+            "long_lat": SearchTwitterViaZeeschuimer.get_centroid(
+                tweet["place"]["bounding_box"]["coordinates"]) if tweet.get("place", {}).get("bounding_box") else "",
+            "place_name": tweet["place"]["full_name"] if tweet.get("place") else "",
+        }
+
+    @staticmethod
     def map_user(user_result):
         """
         Read an author's details from a post's user object.
@@ -398,6 +477,7 @@ class SearchTwitterViaZeeschuimer(Search):
         # first one, but is the only place media appears in some older posts
         media_items = list(legacy.get("extended_entities", {}).get("media") or [])
         media_items += list(legacy.get("entities", {}).get("media") or [])
+        media_items += list(tweet.get("media_entities2", []))
 
         for media in media_items:
             if not media.get("media_url_https"):
