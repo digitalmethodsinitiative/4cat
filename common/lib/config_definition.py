@@ -9,7 +9,6 @@ The order of th dictionary below determines the order of the settings in the int
 
 """
 from common.lib.user_input import UserInput
-import re
 
 config_definition = {
     "datasources.intro": {
@@ -610,7 +609,7 @@ config_definition = {
         "type": UserInput.OPTION_MULTI_OPTION,
         "default": {
             "thirdparty-models": {
-                "name": "Third-party models", # this has to reduce to the key "thirdparty-models" via dict_key below on save (2026-12-09: the _id key below is not currently sufficient for this)
+                "name": "Third-party models",
                 "type": "thirdparty",
                 "url": "",
                 "auth_header": "",
@@ -620,7 +619,7 @@ config_definition = {
         },
         "global": True,
         "help": "LLM servers",
-        "dict_key": lambda v: re.sub(r"[^0-9a-zA-Z ]", "", v["name"]).lower().replace(" ", "-") + (("-" + v["url"].split("/")[2].lower()) if "://" in v["url"] else ""),
+        "keyed": True,
         "options": {
             "name": {
                 "type": UserInput.OPTION_TEXT,

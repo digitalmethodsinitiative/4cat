@@ -4,6 +4,7 @@ from werkzeug.datastructures import ImmutableMultiDict
 import json
 
 import re
+import secrets
 from itertools import chain
 
 class RequirementsNotMetException(Exception):
@@ -189,12 +190,21 @@ class UserInput:
                 # i.e. forms within forms!!!
                 item_options = settings["options"]
                 input_items = {}
+                input_ids = {}
                 for key, value in input.items():
                     if key_match := re.match(f"{option}-([0-9]+)-(.+)", key):
                         input_index = int(key_match[1])
                         # note: the index is just used to match inputs to items
                         # it is not used for ordering
                         option_item = key_match[2]
+
+                        if option_item == "_id":
+                            # the identifier the item is stored under. Not derived or
+                            # calculated from the item's values so editing a value does not
+                            # change the identifier. Empty for an item being added.
+                            input_ids[input_index] = value
+                            continue
+
                         if option_item not in item_options:
                             continue
 
@@ -205,6 +215,7 @@ class UserInput:
 
                 # discard items that are only default values
                 parsed_input[option] = []
+                kept_ids = []
                 for input_index, item in input_items.items():
                     only_default = True
                     for key, value in item.items():
@@ -213,13 +224,22 @@ class UserInput:
 
                     if not only_default:
                         parsed_input[option].append(item)
+                        kept_ids.append(input_ids.get(input_index, ""))
 
-                # may define a mapper to make this a dict
-                if settings.get("dict_key"):
-                    if callable(settings["dict_key"]):
-                        parsed_input[option] = {settings["dict_key"](value): {**value, "_id": settings["dict_key"](value)} for value in parsed_input[option]}
-                    else:
-                        parsed_input[option] = {value[settings["dict_key"]]: {**value, "_id": value[settings["dict_key"]]} for value in parsed_input[option]}
+                # a setting may want these stored as a dictionary, with an
+                # identifier per item that other settings can refer to
+                if settings.get("keyed"):
+                    items = {}
+                    for item_id, value in zip(kept_ids, parsed_input[option]):
+                        if item_id in items or not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,254}$", str(item_id)):
+                            # no identifier yet, not one 4CAT gave out, or one
+                            # another item is already stored under: hand out a
+                            # new one.
+                            item_id = secrets.token_hex(4)
+
+                        items[item_id] = {**value, "_id": item_id}
+
+                    parsed_input[option] = items
 
             elif option not in input:
                 # not provided? use default
