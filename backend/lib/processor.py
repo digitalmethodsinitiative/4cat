@@ -962,7 +962,8 @@ class BasicProcessor(FourcatModule, BasicWorker, metaclass=abc.ABCMeta):
         """
         try:
             mapped_item = cls.map_item(item)
-        except (KeyError, IndexError) as e:
+        except (KeyError, IndexError, TypeError, AttributeError, ValueError) as e:
+            # Catch common exception in the map_item method itself.
             # Walk the traceback to find the deepest frame inside the
             # datasource's own map_item file, so the wrapped exception
             # points at the access that failed rather than this line.
