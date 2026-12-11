@@ -635,6 +635,29 @@ RULES: list[TranslationError] = [
             "is already wrapped in `Number(`."
         ),
     ),
+    TranslationError(
+        id="len-of-a-string-counts-characters",
+        prompt_rule=(
+            "Python `len(s)` counts characters. JavaScript `s.length` counts UTF-16 "
+            "units, and an emoji or another character outside the Basic "
+            "Multilingual Plane is two of them, so the two lengths differ on any "
+            "text with emoji in it. Where the Python compares or stores the length "
+            "of a string, write `[...s].length`, which counts characters as Python "
+            "does. X's `get_full_text` keeps whichever of two versions of a post is "
+            "longer, and with `.length` it picked the other one for an emoji-heavy "
+            "post. The length of a list is the same on both sides and stays "
+            "`.length`."
+        ),
+        bad="return noteText.length > text.length ? noteText : text;",
+        good="return [...noteText].length > [...text].length ? noteText : text;",
+        verify=(
+            "Every `len()` of a string in the Python is `[...s].length` in the "
+            "JavaScript."
+        ),
+        # `.length` on lists is everywhere and correct; nothing here can tell a
+        # string from a list. Prompt and checklist only.
+        lint_pattern=None,
+    ),
 
     # ---- Regex translation traps ----
 

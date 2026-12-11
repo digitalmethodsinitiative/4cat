@@ -5,7 +5,7 @@ It's prohibitively difficult to scrape data from Twitter within 4CAT itself due
 to its aggressive rate limiting. Instead, import data collected elsewhere.
 """
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 
 from backend.lib.search import Search
 from common.lib.helpers import strip_tags
@@ -282,9 +282,10 @@ class SearchTwitterViaZeeschuimer(Search):
         :return dict:
         """
         tweet_id = tweet["rest_id"]
-        timestamp = datetime.fromtimestamp(int(tweet["details"]["created_at_ms"]) / 1000)
+        timestamp = datetime.fromtimestamp(int(tweet["details"]["created_at_ms"]) / 1000, tz=timezone.utc)
 
-        quoted_tweet = tweet["quoted_tweet_results"]["result"] if tweet.get("quoted_tweet_results") else {}
+        quoted_results = tweet.get("quoted_tweet_results") or {}
+        quoted_tweet = quoted_results.get("result") or {}
         replied_tweet = tweet["reply_to_results"] if tweet.get("reply_to_results") else {}
         reposted_tweet = tweet["legacy"]["retweeted_status_results"]["result"] if tweet["legacy"].get("retweeted_status_results") else {}
 
@@ -293,13 +294,57 @@ class SearchTwitterViaZeeschuimer(Search):
         replied_tweet = replied_tweet.get("tweet", replied_tweet)
         reposted_tweet = reposted_tweet.get("tweet", reposted_tweet)
 
+        # a quoted post that was deleted or is otherwise unavailable doesn't have the post's details
+        quote_available = "details" in quoted_tweet
+
+        # A quote links to the quoted post. A repost of a quote has only that
+        # link, not the quoted post, and counts as a quote, as it did in X's
+        # earlier format
+        quote_link = (tweet["legacy"].get("quoted_status_permalink") or {}).get("expanded", "")
+        quote_link_id = re.search(r"/status/(\d+)", quote_link)
+        quote_tweet_id = quoted_results.get("rest_id") or (quote_link_id.group(1) if quote_link_id else "")
+
         user_author = tweet["core"]["user_results"]["result"]
-        user_quoted = quoted_tweet["core"]["user_results"]["result"] if quoted_tweet else {}
+        user_quoted = quoted_tweet["core"]["user_results"]["result"] if quote_available else {}
         user_replied = tweet["reply_to_user_results"]["result"] if replied_tweet else {}
         user_reposted = reposted_tweet["core"]["user_results"]["result"] if reposted_tweet else {}
 
+        # for a repost of a quote, the quoted post is inside the reposted post
+        reposted_quote = (reposted_tweet.get("quoted_tweet_results") or {}).get("result") or {}
+        reposted_quote = reposted_quote.get("tweet", reposted_quote)
+
+        # the link has the author's name too, but not always with the right
+        # capitals, so it comes last
+        if quote_available:
+            quote_author = user_quoted["core"]["screen_name"]
+        elif "details" in reposted_quote:
+            quote_author = reposted_quote["core"]["user_results"]["result"]["core"]["screen_name"]
+        else:
+            quote_author = SearchTwitterViaZeeschuimer._screen_name_from_url(quote_link)
+
         tweet_media = SearchTwitterViaZeeschuimer.get_media(tweet)
-        quoted_media = SearchTwitterViaZeeschuimer.get_media(quoted_tweet) if quoted_tweet else [[], []]
+        quoted_media = SearchTwitterViaZeeschuimer.get_media(quoted_tweet) if quote_available else [[], []]
+
+        verification = user_author.get("verification") or {}
+        verified = verification.get("verified_type") or ("Blue" if verification.get("is_blue_verified") else "")
+
+        # X shortens the text of a repost, so rebuild it from the reposted post
+        body = SearchTwitterViaZeeschuimer.get_full_text(tweet)
+        if reposted_tweet:
+            body = "RT @" + user_reposted["core"]["screen_name"] + ": " + SearchTwitterViaZeeschuimer.get_full_text(reposted_tweet)
+
+        # The hashtags, links and mentions next to a shortened long post stop
+        # where its text is cut off; the full lists are with its full text
+        note = SearchTwitterViaZeeschuimer.get_note_result(tweet)
+        if len(note.get("text", "")) > len(tweet["details"].get("full_text", "")):
+            entity_set = note.get("entity_set") or {}
+            hashtag_entities = entity_set.get("hashtags", [])
+            url_entities = entity_set.get("urls", [])
+            mention_entities = entity_set.get("user_mentions", [])
+        else:
+            hashtag_entities = tweet["details"].get("hashtag_entities", [])
+            url_entities = tweet.get("url_entities", [])
+            mention_entities = tweet.get("mention_entities", [])
 
         return {
             "collected_from_url": readable_url(tweet.get("__import_meta", {}).get("source_platform_url", "")),  # Zeeschuimer metadata
@@ -308,7 +353,7 @@ class SearchTwitterViaZeeschuimer(Search):
             "timestamp": timestamp.strftime("%Y-%m-%d %H:%M:%S"),
             "unix_timestamp": int(timestamp.timestamp()),
             "link": f"https://x.com/{user_author['core']['screen_name']}/status/{tweet_id}",
-            "body": tweet["details"].get("full_text"),
+            "body": body,
             "is_promoted": "yes" if tweet.get("is_promoted") else "no",
             "author": user_author["core"]["screen_name"],
             "author_fullname": user_author["core"]["name"],
@@ -319,7 +364,7 @@ class SearchTwitterViaZeeschuimer(Search):
             "author_following": user_author["relationship_counts"]["following"],
             "author_bio": user_author["profile_bio"]["description"],
             "author_location": user_author["location"]["location"],
-            "verified": user_author.get("verification").get("verified_type", "Blue") if user_author.get("verification") else "",
+            "verified": verified,
             "source": "",  # device this was posted with, no longer in the data
             "language_guess": tweet["legacy"].get("lang"),
             "possibly_sensitive": "yes" if tweet["legacy"].get("possibly_sensitive") else "no",
@@ -327,24 +372,24 @@ class SearchTwitterViaZeeschuimer(Search):
             "reply_count": tweet["counts"]["reply_count"],
             "like_count": tweet["counts"]["favorite_count"],
             "quote_count": tweet["counts"]["quote_count"],
-            "impression_count": tweet["views"]["count"],
+            "impression_count": tweet.get("views", {}).get("count", ""),
             "is_retweet": "yes" if reposted_tweet else "no",
             "retweeted_user": user_reposted["core"]["screen_name"] if reposted_tweet else "",
-            "is_quote_tweet": "yes" if quoted_tweet else "no",
-            "quote_tweet_id": quoted_tweet["rest_id"] if quoted_tweet else "",
-            "quote_author": user_quoted["core"]["screen_name"] if quoted_tweet else "",
-            "quote_body": quoted_tweet["details"]["full_text"] if quoted_tweet else "",
+            "is_quote_tweet": "yes" if quoted_tweet or quote_link else "no",
+            "quote_tweet_id": quote_tweet_id,
+            "quote_author": quote_author,
+            "quote_body": SearchTwitterViaZeeschuimer.get_full_text(quoted_tweet) if quote_available else "",
             "quote_images": ",".join(quoted_media[0]),
             "quote_videos": ",".join(quoted_media[1]),
-            "is_quote_withheld": "", # todo: add / not sure this is still included
+            "is_quote_withheld": "yes" if quoted_tweet and not quote_available else "no",
             "is_reply": "yes" if str(tweet["legacy"]["conversation_id_str"]) != tweet_id else "no",
             "replied_author": user_replied["core"]["screen_name"] if replied_tweet else "",
             "is_withheld": "", # todo: add / not sure this is still included
-            "hashtags": ",".join([h["text"] for h in tweet["details"].get("hashtag_entities", [])]),
-            "urls": ",".join([url.get("expanded_url", url.get("display_url", url["url"])) for url in tweet.get("url_entities", [])]),
+            "hashtags": ",".join([h["text"] for h in hashtag_entities]),
+            "urls": ",".join([url.get("expanded_url", url.get("display_url", url["url"])) for url in url_entities]),
             "images": ",".join(tweet_media[0]),
             "videos": ",".join(tweet_media[1]),
-            "mentions": ",".join([mention["screen_name"] for mention in tweet.get("mention_entities", [])]),
+            "mentions": ",".join([mention["screen_name"] for mention in mention_entities]),
             "long_lat": SearchTwitterViaZeeschuimer.get_centroid(
                 tweet["place"]["bounding_box"]["coordinates"]) if tweet.get("place", {}).get("bounding_box") else "",
             "place_name": tweet["place"]["full_name"] if tweet.get("place") else "",
@@ -419,13 +464,14 @@ class SearchTwitterViaZeeschuimer(Search):
         """
         Get a post's complete text.
 
-        For posts longer than 280 characters the text in `legacy` is cut off, and
-        the whole post is stored in `note_tweet` instead. Use whichever is longer.
+        For posts longer than 280 characters the text in `legacy` (or `details`,
+        in X's 2026 format) is cut off, and the whole post is stored in
+        `note_tweet` instead. Use whichever is longer.
 
         :param dict tweet:  A post object.
         :return str:  The post's text.
         """
-        text = tweet.get("legacy", {}).get("full_text", "")
+        text = (tweet.get("details") or tweet.get("legacy") or {}).get("full_text", "")
         note_text = SearchTwitterViaZeeschuimer.get_note_result(tweet).get("text", "")
         return note_text if len(note_text) > len(text) else text
 
