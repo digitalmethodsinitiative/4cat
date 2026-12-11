@@ -269,7 +269,9 @@ RULES: list[TranslationError] = [
             "objects while the real value is still in `legacy`, so `??` blanked "
             "the author name, full name and avatar and left the post link pointing "
             "at `/i/web/status/<id>`; Instagram sends an empty-string author id, "
-            "so `??` returns that instead of falling through to `pk`. A "
+            "so `??` returns that instead of falling through to `pk`. Where the "
+            "left side can be a dict or a list, `||` keeps an empty one that "
+            "Python skips: write `py_truthy(a) ? a : b`. A "
             "`dict.get(k, default)` is not an `or` and takes neither operator "
             "— it is `py_get(d, k, default)`."
         ),
@@ -281,7 +283,8 @@ RULES: list[TranslationError] = [
         ),
         good=(
             "core['screen_name'] || legacy['screen_name'] || ''\n"
-            "author['id'] || author['pk']"
+            "author['id'] || author['pk']\n"
+            "py_truthy(post['nativeCreator']) ? post['nativeCreator'] : post['native_creator']   // can be {}"
         ),
         verify=(
             "Every fallback that Python wrote with `or` uses `||`; `??` appears "
@@ -440,8 +443,7 @@ RULES: list[TranslationError] = [
         prompt_rule=(
             "Empty `{}` and `[]` are TRUTHY in JavaScript but FALSY in Python. After "
             "`const user = node.user ?? {}`, `if (user)` is always true. Either guard on "
-            "the original nullable BEFORE defaulting, or check `Object.keys(user).length` "
-            "/ `arr.length`."
+            "the original nullable BEFORE defaulting, or test it with `py_truthy(user)`."
         ),
         bad="const user = node.user ?? {};\nif (user) { /* always true */ }",
         good="const user = node.user;\nif (user) { /* meaningful */ }",
@@ -455,11 +457,14 @@ RULES: list[TranslationError] = [
             "and `0`, so an empty array or object is TRUE there. `if some_list:` "
             "and `if (someList)` therefore take opposite branches on an empty "
             "list, and the JavaScript walks into the branch that reads "
-            "`someList[0]` and throws. Write a Python truthy test on a list as "
-            "`Array.isArray(x) && x.length`, and on an object as "
-            "`Object.keys(x).length`. `if not some_list:` is the same bug "
-            "mirrored: Python takes the 'nothing here' branch for `[]` and "
-            "`if (!someList)` does not. This is about whether a collection holds "
+            "`someList[0]` and throws. Write every Python truthy test on something "
+            "that can be a list or an object as `py_truthy(x)`: in an `if`, in a "
+            "conditional expression `a if x else b`, and in a yes/no flag. For a "
+            "string, a number, a boolean or None it gives the same answer as a "
+            "plain test, so it does no harm on a value that turns out not to be a "
+            "collection. `if not some_list:` is the same bug mirrored: Python takes "
+            "the 'nothing here' branch for `[]` and `if (!someList)` does not; "
+            "write `!py_truthy(someList)`. This is about whether a collection holds "
             "anything at all. It is NOT the translation of `any(xs)`, which asks "
             "whether any element is itself truthy \u2014 see the next rule."
         ),
@@ -467,18 +472,19 @@ RULES: list[TranslationError] = [
             "const videos_list = item['video']?.['bitRateList'];\n"
             "if (videos_list) {                     // [] is true in JavaScript\n"
             "    video_url = videos[0]['playApi'];  // TypeError on an empty list\n"
-            "}"
+            "}\n"
+            "is_image_post: py_get(item, 'imagePost') ? 'yes' : 'no'   // {} gives 'yes'"
         ),
         good=(
             "const videos_list = item['video']?.['bitRateList'];\n"
-            "if (Array.isArray(videos_list) && videos_list.length) {\n"
+            "if (py_truthy(videos_list)) {\n"
             "    video_url = videos[0]['playApi'];\n"
-            "}"
+            "}\n"
+            "is_image_post: py_truthy(py_get(item, 'imagePost')) ? 'yes' : 'no'"
         ),
         verify=(
-            "Every truthy test on a list or an object checks its contents "
-            "(`Array.isArray(x) && x.length`, `Object.keys(x).length`) rather than "
-            "the value itself."
+            "Every truthy test on something that can be a list or an object is "
+            "`py_truthy(x)` rather than the value itself."
         ),
         # Goes by the shape of the guard, since nothing here can know the type:
         # a bare truthy test on something *named* like a collection. Over the
@@ -493,8 +499,8 @@ RULES: list[TranslationError] = [
             "Bare truthy check on a name that looks like a collection. An empty "
             "`[]` or `{}` is false in Python and true in JavaScript, so this takes "
             "the opposite branch on an empty list, and the code inside then "
-            "indexes element `[0]` of it. Use `Array.isArray(x) && x.length` (or "
-            "`Object.keys(x).length`). NOTE: the check goes by the name, so a "
+            "indexes element `[0]` of it. Use `py_truthy(x)`. NOTE: the check "
+            "goes by the name, so a "
             "plural holding a string or a boolean is a false positive — ignore "
             "the warning if the value is not a list or an object."
         ),

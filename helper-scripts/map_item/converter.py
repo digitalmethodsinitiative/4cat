@@ -233,6 +233,17 @@ AVAILABLE_JS_HELPERS = [
         ),
     },
     {
+        "name": "py_truthy",
+        "kind": "function",
+        "usage": "py_truthy(value)",
+        "note": (
+            "Whether Python's `if value:` would pass: false for `{}` and `[]`, "
+            "which JavaScript counts as true, and otherwise the same as a plain "
+            "truthy test. Use it for every Python truthiness test on something "
+            "that can be a dict or a list (see the rules on empty collections)."
+        ),
+    },
+    {
         "name": "formatUtcTimestamp",
         "kind": "function",
         "usage": "formatUtcTimestamp(unixSeconds)",
