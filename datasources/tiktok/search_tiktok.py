@@ -82,7 +82,7 @@ class SearchTikTok(Search):
 
         # AI labels. TikTok leaves both fields out when a post has no label.
         # The creator's own label takes precedence on TikTok's post page
-        aigc_label_type = convert_to_int(post.get("aigcLabelType"), default=post.get("moderationAigcLabelType", ""))
+        aigc_label_type = convert_to_int(post.get("aigcLabelType"), default=post.get("aigcLabelType", ""))
         moderation_aigc_label_type = convert_to_int(post.get("moderationAigcLabelType"), default=post.get("moderationAigcLabelType", ""))
         if aigc_label_type == 1:
             ai_label = "Creator labeled as AI-generated"

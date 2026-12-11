@@ -220,6 +220,19 @@ AVAILABLE_JS_HELPERS = [
         "note": "Direct port of the Python helper of the same name.",
     },
     {
+        "name": "convert_to_int",
+        "kind": "function",
+        "usage": "convert_to_int(value, fallback = 0)",
+        "note": (
+            "Port of the Python helper of the same name: Python's `int(value)`, "
+            "or the fallback where `int()` would raise. Translate "
+            "`convert_to_int(value, default=x)` as `convert_to_int(value, x)`. "
+            "Do not write `parseInt(value)` or `Number(value)` instead: "
+            "`parseInt` reads '1.5' and '12abc' as numbers and `Number('')` is "
+            "0, where `int()` refuses all three."
+        ),
+    },
+    {
         "name": "formatUtcTimestamp",
         "kind": "function",
         "usage": "formatUtcTimestamp(unixSeconds)",
@@ -439,7 +452,7 @@ def build_user_prompt(python_source: str, existing_module_source: str, python_re
         "normally be EMPTY; only include an import if you genuinely need to pull "
         "from another ES module (rare for `map_item`).\n\n"
         "Also forbidden, because they don't exist in JavaScript:\n"
-        "- Anything from `common.lib.helpers` not listed above (e.g. `convert_to_int`, `timify`)\n"
+        "- Anything from `common.lib.helpers` not listed above (e.g. `convert_to_float`, `timify`)\n"
         "- Anything from `common.lib.exceptions`, `common.lib.user_input`, `backend.lib.*`\n"
         "- Python stdlib modules (`datetime`, `urllib.parse`, `re`, `json`, `hashlib`, etc.) — use the JavaScript native equivalents instead.\n\n"
         "# Things to get right — past errors from this generator\n"
