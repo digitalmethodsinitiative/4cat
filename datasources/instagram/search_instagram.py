@@ -227,7 +227,7 @@ class SearchInstagram(Search):
         # we have no direct timestamp, but we can extract it from the post ID if available
         if "pk" in node:
             unix_at = SearchInstagram.extract_timestamp(node["pk"])
-            collected_at = datetime.datetime.fromtimestamp(unix_at).strftime("%Y-%m-%d %H:%M:%S"),
+            collected_at = datetime.datetime.fromtimestamp(unix_at).strftime("%Y-%m-%d %H:%M:%S")
         
 
         author = SearchInstagram.get_author(node)
