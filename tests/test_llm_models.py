@@ -267,6 +267,54 @@ class FakeResponse:
         return self._payload
 
 
+LM_STUDIO_MODEL = {"type": "llm", "key": "google/gemma", "display_name": "Gemma", "publisher": "google",
+                   "capabilities": {"vision": True}}
+
+
+def fake_server(client, monkeypatch, pages):
+    """Let `client` talk to a server that has only these pages, and log what it asks for."""
+    asked = []
+
+    def fake_get(url, headers=None, timeout=None):
+        path = url.replace(client.base_url, "")
+        asked.append(path)
+        return FakeResponse(payload=pages[path]) if path in pages else FakeResponse(status_code=404)
+
+    monkeypatch.setattr(client._session, "get", fake_get)
+    return asked
+
+
+def test_lm_studio_uses_its_detailed_model_list(openai_client, monkeypatch):
+    """LM Studio has both lists; the standard one lacks names and capabilities."""
+    asked = fake_server(openai_client, monkeypatch, {
+        "/api/v1/models": {"models": [LM_STUDIO_MODEL]},
+        "/v1/models": {"data": [{"id": "google/gemma"}]},
+    })
+    entry = openai_client.build_model_entry(openai_client.list_models()[0])
+
+    assert asked == ["/api/v1/models"]
+    assert entry["local_id"] == "google/gemma"
+    assert entry["name"] == "Gemma (google)"
+    assert "image" in entry["supported_media_types"]
+
+
+@pytest.mark.parametrize("other_page", [
+    {},  # vLLM: no such page
+    {"/api/v1/models": {"error": "Unexpected endpoint"}},  # answers, but with no list
+])
+def test_standard_model_list_is_used_if_there_is_no_detailed_one(openai_client, monkeypatch, other_page):
+    fake_server(openai_client, monkeypatch, {**other_page, "/v1/models": {"data": [{"id": "Qwen/Qwen3"}]}})
+
+    assert openai_client.get_status() == 200
+    assert openai_client.build_model_entry(openai_client.list_models()[0])["local_id"] == "Qwen/Qwen3"
+
+
+def test_no_models_if_the_server_has_neither_list(openai_client, monkeypatch):
+    fake_server(openai_client, monkeypatch, {})
+    assert openai_client.get_status() == 404
+    assert openai_client.list_models() == []
+
+
 def test_text_embed_uses_the_standard_input_field(openai_client, monkeypatch):
     sent = {}
 
