@@ -306,6 +306,9 @@ def get_available_models(config, task: str = "generate") -> dict:
     """
     Return which models are available to a particular user
 
+    What a model is used for is detected when the model list is refreshed, but
+    if an admin chose something else in the control panel, that is used instead.
+
     :param config:  4CAT config reader (context-aware, so per-user `llm.access`
       is respected)
     :param str task:  Task the model must support - `"generate"` or `"embed"`.
@@ -316,8 +319,20 @@ def get_available_models(config, task: str = "generate") -> dict:
     if not config.get("llm.access"):
         enabled_model_ids = [_ for _ in enabled_model_ids if _.startswith("thirdparty")]
 
-    return {model_id: model for model_id, model in available_models.items()
-            if model_id in enabled_model_ids and supports_task(model, task)}
+    chosen_tasks = config.get("llm.model_tasks", {}) or {}
+
+    models = {}
+    for model_id, model in available_models.items():
+        if model_id not in enabled_model_ids:
+            continue
+
+        if model_id in chosen_tasks:
+            model = {**model, "supported_tasks": chosen_tasks[model_id]}
+
+        if supports_task(model, task):
+            models[model_id] = model
+
+    return models
 
 
 def resolve_model(config, model_id: str, task: str = "generate") -> tuple:

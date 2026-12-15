@@ -677,6 +677,15 @@ config_definition = {
         "indirect": True,
         "global": True
     },
+    "llm.model_tasks": {
+        "type": UserInput.OPTION_TEXT_JSON,
+        "default": {},
+        "help": "Corrected model tasks",
+        "tooltip": "What models are used for, by model key, where an admin chose something else than what 4CAT "
+                   "detected. Managed via the LLM Server settings panel.",
+        "indirect": True,
+        "global": True
+    },
     "llm.access": {
         "type": UserInput.OPTION_TOGGLE,
         "help": "Local LLM Access",

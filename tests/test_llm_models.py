@@ -192,6 +192,26 @@ def test_library_respects_enabled_models(config):
         assert "disabled" not in get_model_library(config, task=task).get("Test Ollama", {})
 
 
+def test_task_chosen_by_admin_replaces_the_detected_one(config):
+    """The admin choice counts for the options list and when running."""
+    config.settings["llm.model_tasks"] = {"gen": ["embed"], "legacy": ["generate", "embed"], "disabled": ["embed"]}
+
+    assert set(get_model_library(config, task="generate")["Test Ollama"]) == {"both", "legacy"}
+    assert set(get_model_library(config, task="embed")["Test Ollama"]) == {"gen", "emb", "both", "legacy"}
+
+    from common.lib.llm.llm_client import resolve_model
+    assert resolve_model(config, "gen", task="embed")[0]["name"] == "Generative"
+    assert resolve_model(config, "gen", task="generate")[0] is None
+
+
+def test_admin_can_use_a_model_without_a_detected_task(config):
+    config.settings["llm.available_models"]["gen"]["supported_tasks"] = []
+    assert "gen" not in get_model_library(config)["Test Ollama"]
+
+    config.settings["llm.model_tasks"] = {"gen": ["generate"]}
+    assert "gen" in get_model_library(config)["Test Ollama"]
+
+
 def test_library_without_local_access_drops_local_models(config):
     """Without `llm.access` only third-party models may be offered."""
     config.settings["llm.access"] = False
