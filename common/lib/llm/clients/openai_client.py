@@ -243,6 +243,25 @@ class OpenAICompatibleClient(LLMServerClient):
 
         return list(media_types)
 
+    def parse_supported_tasks(self, meta: dict) -> list[str]:
+        """
+        Derive the tasks a model supports from its type, if the server has one.
+
+        LM Studio reports a type for each model; vLLM does not. Other servers may
+        use the same field for something else, so only LM Studio's values count.
+
+        :param dict meta:  Model metadata, or `None`.
+        :returns list[str]:  Supported tasks - `"generate"`, `"embed"`, or an
+          empty list if the model can do neither.
+        """
+        lm_studio_types = {"llm": ["generate"], "embedding": ["embed"], "decision": []}
+        model_type = (meta or {}).get("type")
+
+        if model_type in lm_studio_types:
+            return lm_studio_types[model_type]
+
+        return super().parse_supported_tasks(meta)
+
     def format_display_name(self, meta: dict) -> str:
         """
         Build a human-readable display name for a model.

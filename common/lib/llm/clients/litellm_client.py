@@ -32,6 +32,29 @@ class LiteLLMClient(LLMServerClient):
 
         return list(media_types)
 
+    def parse_supported_tasks(self, meta: dict) -> list[str]:
+        """
+        Derive the tasks a model supports from its LiteLLM mode.
+
+        LiteLLM leaves the mode empty for models it does not know, unless it is
+        set in the LiteLLM configuration.
+
+        :param meta:    `model info` response dict, or `None`.
+        :returns:       Supported tasks - `"generate"`, `"embed"`, or an empty
+                        list if the model can do neither.
+        """
+        model_info = (meta or {}).get("model_info") or {}
+        mode = model_info.get("mode")
+
+        if not mode:
+            return super().parse_supported_tasks(meta)
+
+        if mode == "embedding":
+            return ["embed"]
+
+        # other modes are e.g. image generation or speech recognition
+        return ["generate"] if mode in ("chat", "completion", "responses", "anthropic_messages") else []
+
     def format_display_name(self, meta: dict) -> str:
         """
         Build a human-readable display name for a model.
