@@ -14,29 +14,31 @@ from common.lib.llm.llm_client import LLMServerClient
 class OpenAICompatibleClient(LLMServerClient):
     type = "openai-like"
 
+    # LM Studio uses /api/v1/models, which includes a display
+    # name, the type of model and whether it can read images.
+    # https://lmstudio.ai/docs/developer/rest
     _models_info_path = "/api/v1/models"
-    _models_info_key = "models"
-    _model_id_key = "key"
-
     # vLLM and any strict OpenAI-compatible server expose the standard
-    # /v1/models, returning {"object": "list", "data": [{"id": ...}]}. The
-    # /api/v1/models shape below is kept as a fallback for servers that only
-    # speak that dialect, so existing connections keep working.
+    # /v1/models, returning {"object": "list", "data": [{"id": ...}]}. 
     _openai_models_path = "/v1/models"
+    # Use _models_info_path first, since it has more information and 
+    # _openai_models_path is a fallback for servers that don't have the extra info.
+
+    _models_info_key = "models"
+    _model_id_key = "key"    
 
     def get_status(self) -> bool | int:
         """
         Check whether the server is reachable.
 
-        Probes the same two model-listing dialects `list_models()` does. Without
-        this a vLLM server reads as down: the base class only knows
-        `_models_info_path`, which vLLM answers with a 404 even while healthy.
+        Tries the same two paths as `list_models()`, since a working server may
+        only have one of them.
 
         :return:  `200` if either path answers, else the last status code seen,
           or `False` if the server could not be reached at all.
         """
         last_status = False
-        for path in (self._openai_models_path, self._models_info_path):
+        for path in (self._models_info_path, self._openai_models_path):
             try:
                 response = self._session.get(
                     f"{self.base_url}{path}", headers=self._headers, timeout=self.timeout)
@@ -51,30 +53,42 @@ class OpenAICompatibleClient(LLMServerClient):
 
     def list_models(self) -> list[dict]:
         """
-        List available models, trying the standard OpenAI path first.
+        List available models
 
-        Tries `/v1/models` and falls back to this class's `_models_info_path`.
-        vLLM often does not prepend 'api/'...
+        Tries the more detailed `/api/v1/models` first, then `/v1/models`.
 
         :return list[dict]:  List of models available, or `[]` on failure.
         """
-        try:
-            response = self._session.get(
-                f"{self.base_url}{self._openai_models_path}",
-                headers=self._headers,
-                timeout=self.timeout,
-            )
-            if response.status_code == 200:
-                models = response.json().get("data", [])
-                if models:
-                    return [{**model, self._model_id_key: model.get("id")} for model in models]
-        except (requests.RequestException, ValueError) as e:
-            if self.log:
-                self.log.debug(
-                    f"{self.__class__.__name__}: {self._openai_models_path} not usable at {self.base_url} ({e}), "
-                    f"falling back to {self._models_info_path}")
+        # where to look, and what the list and the model ID are called there
+        sources = (
+            (self._models_info_path, self._models_info_key, self._model_id_key),
+            (self._openai_models_path, "data", "id"),
+        )
 
-        return super().list_models()
+        problems = []
+        for path, list_key, id_key in sources:
+            try:
+                response = self._session.get(f"{self.base_url}{path}", headers=self._headers, timeout=self.timeout)
+                if response.status_code != 200:
+                    problems.append(f"{path} returned status code {response.status_code}")
+                    continue
+
+                models = response.json().get(list_key)
+            except (requests.RequestException, ValueError) as e:
+                problems.append(f"{path} could not be read ({e})")
+                continue
+
+            if models:
+                # other methods expect the ID under the same name for every model
+                return [{**model, self._model_id_key: model[id_key]} for model in models]
+
+            problems.append(f"{path} listed no models")
+
+        if self.log:
+            self.log.warning(
+                f"{self.__class__.__name__}: failed to list models from {self.base_url}: {'; '.join(problems)}")
+
+        return []
 
     def embed(self, model_id: str, inputs: list, media: list | None = None, timeout: int = 300,
               text_as_instruction: bool = False, dimensions: int | None = None) -> list[list[float]]:
