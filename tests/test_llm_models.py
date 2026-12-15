@@ -244,6 +244,38 @@ def test_name_fallback_survives_missing_metadata(openai_client):
     assert openai_client.parse_supported_tasks(None) == ["generate"]
 
 
+@pytest.mark.parametrize("model_type,name,tasks", [
+    ("embedding", "bge-m3", ["embed"]),
+    ("llm", "embed-in-name-only", ["generate"]),
+    ("decision", "some-model", []),
+    ("base", "nomic-embed-text", ["embed"]),  # not an LM Studio type, so go by the name
+])
+def test_lm_studio_type_goes_before_the_name(openai_client, model_type, name, tasks):
+    assert openai_client.parse_supported_tasks({"key": name, "type": model_type}) == tasks
+
+
+@pytest.mark.parametrize("mode,name,tasks", [
+    ("embedding", "bge-m3", ["embed"]),
+    ("chat", "embed-in-name-only", ["generate"]),
+    ("responses", "some-model", ["generate"]),
+    ("image_generation", "some-model", []),
+    (None, "nomic-embed-text", ["embed"]),  # not known to LiteLLM, so go by the name
+    (None, "some-model", ["generate"]),
+])
+def test_litellm_mode_goes_before_the_name(mode, name, tasks):
+    from common.lib.llm.clients.litellm_client import LiteLLMClient
+    server = {"name": "l", "type": "litellm", "url": "http://h", "_id": "l"}
+    litellm_client = LiteLLMClient(DummyConfig(), server, log=None)
+
+    assert litellm_client.parse_supported_tasks({"model_name": name, "model_info": {"mode": mode}}) == tasks
+    assert litellm_client.parse_supported_tasks({"model_name": "some-model"}) == ["generate"]
+
+
+def test_model_that_can_do_neither_task_is_not_offered():
+    assert not supports_task({"supported_tasks": []}, "generate")
+    assert not supports_task({"supported_tasks": []}, "embed")
+
+
 def test_ollama_prefers_real_capabilities_over_the_name(client):
     """
     The heuristic cannot see that bge-m3 and all-minilm are embedders. Ollama

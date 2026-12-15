@@ -158,15 +158,13 @@ class LLMServerClient:
         """
         Derive the tasks a model can be used for from its metadata.
 
-        Most servers do not report this. An OpenAI-compatible `/v1/models` lists
-        an id and nothing else, so there is no capability field to read. So use the
-        model name as an imperfect fallback: if it contains "embed", it's an embedder;
-        otherwise, it's generative.
-
-        # todo: check if there's a more rigid way of separating later.
+        This is a guess based on the model name: if it contains "embed", it's an
+        embedder; otherwise, it's generative. Clients for servers that report what
+        a model is for should use that first, and this only if it is not known.
 
         :param dict meta:  Model metadata, or `None` if unavailable.
-        :returns list[str]:  Supported tasks - `"generate"`, `"embed"`, or both.
+        :returns list[str]:  Supported tasks - `"generate"`, `"embed"`, both, or
+          an empty list if the model can do neither (e.g. an image generator).
         """
         try:
             model_id = str(self.get_model_id(meta) or "")
