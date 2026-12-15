@@ -6,8 +6,8 @@ Tests for LLM model task capabilities:
 - `common/lib/llm/clients/ollama_client.py` — deriving tasks and media types
   from Ollama's reported capabilities.
 
-These import neither `LLMAdapter` nor any server, so they run on host Python
-without the LangChain stack installed.
+These need no server. Only the `LLMAdapter` test needs the LangChain stack; it
+is skipped where that is not installed.
 """
 import pytest
 
@@ -436,6 +436,25 @@ def test_bearer_token_spellings_all_produce_one_valid_header(header, key):
 
     assert client._headers["Authorization"] == "Bearer SECRET"
     assert not any(":" in name for name in client._headers)
+
+
+@pytest.mark.parametrize("server_type", ["ollama", "litellm", "openai-like"])
+@pytest.mark.parametrize("header,key", [
+    ("Authorization: Bearer", "SECRET"),
+    ("Authorization", "Bearer SECRET"),
+])
+def test_prompts_use_the_same_auth_header_as_the_model_list(server_type, header, key):
+    """
+    Prompts are sent by LangChain rather than by the server client, so a header
+    only the client understands gives a server that looks fine but fails on
+    every prompt.
+    """
+    adapter = pytest.importorskip("common.lib.llm.adapter")
+    server = {"name": "v", "type": server_type, "url": "http://h", "auth_header": header, "auth_key": key, "_id": "v"}
+    llm = adapter.LLMAdapter(model={"wrapper": server_type, "local_id": "m"}, server=server).llm
+
+    headers = llm.client_kwargs["headers"] if server_type == "ollama" else llm.default_headers
+    assert headers == {"Authorization": "Bearer SECRET"}
 
 
 def test_plain_header_name_is_left_alone():

@@ -14,6 +14,31 @@ import re
 
 from common.lib.exceptions import LLMServerException
 
+def get_auth_headers(server_config: dict) -> dict:
+    """
+    Get the HTTP headers needed to log in to an LLM server.
+
+    Anything that sends requests to a configured server should use this, so
+    that the same settings work everywhere. A bearer token can be configured as
+    either `Authorization` with `Bearer <key>` as the key, or as
+    `Authorization: Bearer` with only the key.
+
+    :param dict server_config:  Server parameters, as configured in 4CAT
+    :return dict:  Headers to send; empty if no header is configured
+    """
+    header_name, _, value_prefix = (server_config.get("auth_header") or "").partition(":")
+    header_name = header_name.strip()
+    value_prefix = value_prefix.strip()
+    if not header_name:
+        return {}
+
+    value = server_config.get("auth_key") or ""
+    if value_prefix and not value.lower().startswith(value_prefix.lower()):
+        value = f"{value_prefix} {value}".strip()
+
+    return {header_name: value}
+
+
 class LLMServerClient:
     _headers = {}
     server_config = {}
@@ -55,8 +80,6 @@ class LLMServerClient:
         self.server_config = server_config
 
         self.timeout = timeout
-        self.auth_type = server_config.get("auth_header")
-        self.auth_key = server_config.get("auth_key")
         self.timeout = timeout
 
         self.base_url = server_config["url"].rstrip("/")
@@ -65,20 +88,7 @@ class LLMServerClient:
             self.base_url = self.base_url[:-2].rstrip("/")
 
         self._session = requests.Session()
-        self._headers = {"Content-Type": "application/json"}
-
-        if self.auth_type:
-            # Accept both "Authorization: Bearer" and just the bearer
-            header_name, _, value_prefix = self.auth_type.partition(":")
-            header_name = header_name.strip()
-            value_prefix = value_prefix.strip()
-
-            auth_value = self.auth_key or ""
-            if value_prefix and not auth_value.lower().startswith(value_prefix.lower()):
-                auth_value = f"{value_prefix} {auth_value}".strip()
-
-            if header_name:
-                self._headers[header_name] = auth_value
+        self._headers = {"Content-Type": "application/json", **get_auth_headers(server_config)}
 
         self.log = log
 
