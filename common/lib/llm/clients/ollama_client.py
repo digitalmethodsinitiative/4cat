@@ -3,8 +3,8 @@ Centralized HTTP client for communicating with an Ollama server.
 """
 import requests
 
-from common.lib.exceptions import LLMServerException
-from common.lib.llm.llm_client import LLMServerClient
+from common.lib.exceptions import LLMServerException, LLMServerUnavailableException
+from common.lib.llm.llm_client import LLMServerClient, get_request_error
 
 
 class OllamaClient(LLMServerClient):
@@ -168,7 +168,12 @@ class OllamaClient(LLMServerClient):
                 "Ollama does not support a separate prompt or instruction for embeddings. Leave it empty, or use a "
                 "model on an OpenAI-compatible server that supports this, such as vLLM.")
 
-        payload = {"model": model_id, "input": self.build_input(inputs, media)}
+        payload = {
+            "model": model_id,
+            "input": self.build_input(inputs, media),
+            # give an error if a text is too long, instead of leaving out the end without saying so
+            "truncate": False
+        }
         if dimensions:
             payload["dimensions"] = dimensions
 
@@ -177,15 +182,17 @@ class OllamaClient(LLMServerClient):
                 f"{self.base_url}/api/embed",
                 headers=self._headers,
                 json=payload,
-                timeout=timeout,
+                # separate timeouts: embedding can take a while, but connecting to the server should be quick
+                timeout=(self.timeout, timeout),
             )
         except requests.RequestException as e:
-            raise LLMServerException(f"Could not reach Ollama server at {self.base_url}: {e}")
+            raise LLMServerUnavailableException(f"Could not reach Ollama server at {self.base_url}: {e}")
 
         if response.status_code != 200:
-            raise LLMServerException(
+            raise get_request_error(
+                response.status_code,
                 f"Ollama server returned status {response.status_code} while embedding with model "
-                f"'{model_id}': {response.text}")
+                f"'{model_id}': {response.text[:500]}")
 
         try:
             embeddings = response.json().get("embeddings")

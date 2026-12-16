@@ -14,6 +14,9 @@ STATUS_EVERY = 1000
 # Read embeddings in batches to avoid memory problems
 READ_BATCH = 8192
 
+# Stop if this many items in a row are refused, unless they are just too long
+MAX_REFUSED = 10
+
 MAX_EMBEDDINGS = "embeddings.max_embeddings"
 
 # processor queue

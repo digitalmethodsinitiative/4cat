@@ -12,7 +12,8 @@ from abc import abstractmethod
 import requests
 import re
 
-from common.lib.exceptions import LLMServerException
+from common.lib.exceptions import (LLMInputTooLongException, LLMRequestRefusedException, LLMServerException,
+                                   LLMServerUnavailableException)
 
 def get_auth_headers(server_config: dict) -> dict:
     """
@@ -37,6 +38,30 @@ def get_auth_headers(server_config: dict) -> dict:
         value = f"{value_prefix} {value}".strip()
 
     return {header_name: value}
+
+
+def get_request_error(status_code: int, message: str) -> LLMServerException:
+    """
+    Get the exception that fits the HTTP status code of a failed request.
+
+    :param int status_code:  Status code the server answered with
+    :param str message:  What went wrong
+    :return LLMServerException:  Exception to raise
+    """
+    if status_code in (400, 413, 422):
+        if "context length" in message.lower():
+            # Ollama, vLLM and OpenAI all use these words if a text is too long
+            return LLMInputTooLongException(message)
+
+        # did not like what we sent
+        return LLMRequestRefusedException(message)
+
+    if status_code in (408, 429, 500, 502, 503, 504):
+        # server not happy, but may be later
+        return LLMServerUnavailableException(message)
+
+    # e.g. a wrong API key or a missing model, which goes wrong every time
+    return LLMServerException(message)
 
 
 class LLMServerClient:
@@ -238,9 +263,10 @@ class LLMServerClient:
         """
         url = f"{self.base_url}/v1/embeddings"
         try:
-            response = self._session.post(url, headers=self._headers, json=payload, timeout=timeout)
+            # separate timeouts: embedding can take a while, but connecting to the server should be quick
+            response = self._session.post(url, headers=self._headers, json=payload, timeout=(self.timeout, timeout))
         except requests.RequestException as e:
-            raise LLMServerException(f"Could not reach {url}: {e}")
+            raise LLMServerUnavailableException(f"Could not reach {url}: {e}")
 
         if response.status_code == 404:
             raise LLMServerException(
@@ -248,7 +274,8 @@ class LLMServerClient:
                 f"{response.text[:500]}")
 
         if response.status_code != 200:
-            raise LLMServerException(
+            raise get_request_error(
+                response.status_code,
                 f"Server returned status {response.status_code} while embedding with model "
                 f"'{payload.get('model')}': {response.text[:500]}")
 

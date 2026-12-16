@@ -11,10 +11,13 @@ Tests for the media-embedding processors:
 These import the processor classes directly and never touch a server.
 """
 import inspect
+import json
 from pathlib import Path
 
 import pytest
 
+from common.lib.exceptions import (LLMInputTooLongException, LLMRequestRefusedException, LLMServerException,
+                                   LLMServerUnavailableException)
 from processors.machine_learning.embed_images import EmbedImages
 from processors.machine_learning.embed_media import EmbedMedia
 from processors.machine_learning.embed_videos import EmbedVideos
@@ -1856,23 +1859,23 @@ def test_3d_plot_says_so_when_no_media_can_be_linked(tmp_path):
 # failed files: a long run should survive the odd bad file, and keep its work
 
 class ScriptedClient:
-    """Embeds or fails each file in turn, following a script of True/False."""
+    """
+    Answers each file or text in turn, following a script: `True` embeds it, an
+    exception class raises that exception.
+    """
 
-    def __init__(self, script, attempts=3):
-        self.script, self.attempts = list(script), attempts
-        self.file, self.tries = 0, 0
+    def __init__(self, script):
+        self.script, self.requests = list(script), 0
 
-    def embed(self, model_id, inputs, media=None, text_as_instruction=False, dimensions=None):
-        from common.lib.exceptions import LLMServerException
-        succeeds = self.script[self.file]
-        if succeeds:
-            self.file, self.tries = self.file + 1, 0
-            return [[0.1, 0.2]]
-
-        self.tries += 1
-        if self.tries == self.attempts:
-            self.file, self.tries = self.file + 1, 0
-        raise LLMServerException("Server returned status 400: Failed to apply Qwen3VLProcessor")
+    def embed(self, model_id, inputs, media=None, instruction=None, dimensions=None):
+        self.requests += 1
+        answer = self.script[0] if self.script else True
+        # a server problem is still there when the same file is tried again
+        if answer is True or answer.__name__ != "LLMServerUnavailableException" or self.requests % 3 == 0:
+            self.script = self.script[1:]
+        if answer is not True:
+            raise answer("the server said no")
+        return [[0.1, 0.2]]
 
 
 def run_media_embedder(tmp_path, monkeypatch, script):
@@ -1914,41 +1917,218 @@ def run_media_embedder(tmp_path, monkeypatch, script):
     processor.dataset.path, processor.dataset.warning = tmp_path / "embeddings.ndjson", None
     processor.source_dataset, processor.source_file, processor.interrupted = Archive(), None, False
     processor.parameters = {"model": "m", "instruction": "", "amount": 0, "max_size": 64}
-    processor.resolve_model = lambda: ({"local_id": "m"}, ScriptedClient(script))
+    processor.client = ScriptedClient(script)
+    processor.resolve_model = lambda: ({"local_id": "m"}, processor.client)
     processor.save_annotations = lambda *args, **kwargs: None
     processor.process()
     return processor
 
 
-def test_scattered_failures_do_not_stop_a_run(tmp_path, monkeypatch):
-    """More failures in total than the limit, but never many in a row."""
-    script = ([True, True, False] * 15)[:45]
-    processor = run_media_embedder(tmp_path, monkeypatch, script)
+def read_rows(processor):
+    with processor.dataset.path.open(encoding="utf-8") as infile:
+        return [json.loads(line) for line in infile]
 
-    assert processor.dataset.error is None
-    assert processor.dataset.num_rows == 30
+
+def test_files_that_are_too_long_do_not_stop_a_run(tmp_path, monkeypatch):
+    """Also not when there are many in a row."""
+    processor = run_media_embedder(tmp_path, monkeypatch, [True] + [LLMInputTooLongException] * 15 + [True])
+    rows = read_rows(processor)
+
+    assert len(rows) == processor.dataset.num_rows == 17
     assert "15 images could not be embedded" in processor.dataset.warning
+    assert "Stopped" not in processor.dataset.warning
+    # which ones, and why, is in the results and in the log
+    assert [bool(row["embedding"]) for row in rows] == [True] + [False] * 15 + [True]
+    assert [row["embedding_error"] for row in rows] == [""] + ["the server said no"] * 15 + [""]
+    assert len([line for line in processor.dataset.logs if "Could not embed img" in line]) == 15
+
+
+@pytest.mark.parametrize("refused, stops", [(9, False), (10, True)])
+def test_many_refused_files_in_a_row_stop_the_run(tmp_path, monkeypatch, refused, stops):
+    processor = run_media_embedder(tmp_path, monkeypatch, [True] + [LLMRequestRefusedException] * refused + [True])
+    assert processor.dataset.num_rows == len(read_rows(processor)) == 11
+    assert ("10 images in a row were refused" in processor.dataset.warning) is stops
+
+
+def test_a_refused_file_is_sent_once(tmp_path, monkeypatch):
+    processor = run_media_embedder(tmp_path, monkeypatch, [True, LLMRequestRefusedException, True])
+    assert processor.client.requests == 3
+
+
+def test_a_model_that_refuses_everything_stops_the_run(tmp_path, monkeypatch):
+    processor = run_media_embedder(tmp_path, monkeypatch, [LLMRequestRefusedException] * 30)
+    assert processor.client.requests == 10
+    assert "problem with the model or the server. the server said no" in processor.dataset.error
+
+
+def test_few_failures_still_give_the_reason(tmp_path, monkeypatch):
+    processor = run_media_embedder(tmp_path, monkeypatch, [LLMRequestRefusedException] * 5)
+    assert processor.dataset.error == "No images could be embedded. the server said no"
+
+
+def test_a_server_that_goes_down_stops_the_run_but_keeps_the_work(tmp_path, monkeypatch):
+    processor = run_media_embedder(tmp_path, monkeypatch, [True] * 3 + [LLMServerUnavailableException] * 30)
+
+    # three files in a row, each tried three times
+    assert processor.client.requests == 3 + 9
+    assert processor.dataset.num_rows == len(read_rows(processor)) == 6
+    assert "The server did not work for 3 images in a row" in processor.dataset.warning
+
+
+def test_an_error_about_every_file_stops_right_away(tmp_path, monkeypatch):
+    """E.g. a wrong API key, or a server that does not take images at all."""
+    processor = run_media_embedder(tmp_path, monkeypatch, [LLMServerException] * 30)
+    assert processor.client.requests == 1
+    assert processor.dataset.error == "the server said no"
+
+
+@pytest.mark.parametrize("model, sent", [("ollama://server/clip", False), ("openai-like://server/qwen", True)])
+def test_the_prompt_is_not_sent_to_a_server_that_has_no_place_for_it(monkeypatch, model, sent):
+    from common.lib.user_input import UserInput
+    from processors.machine_learning import embed_media
+
+    monkeypatch.setattr(embed_media, "get_model_library", lambda config, **kwargs: {"Server": {model: "Model"}})
+    options = {key: option for key, option in EmbedImages.get_options(config={"any": "setting"}).items()
+               if key in ("model", "instruction")}
+    parsed = UserInput.parse_all(options, {"option-model": model, "option-instruction": "look at the colours"})
+    assert bool(parsed.get("instruction")) is sent
+
+
+class PickyClient:
+    """Refuses a request if one of its texts is too long, like a real server."""
+
+    def __init__(self):
+        self.requests = 0
+
+    def embed(self, model_id, inputs, media=None, instruction=None, dimensions=None):
+        self.requests += 1
+        if "gone" in inputs:
+            raise LLMServerUnavailableException("could not reach the server")
+        if any(len(text) > 10 for text in inputs):
+            raise LLMInputTooLongException("text is too long")
+        if "odd" in inputs:
+            raise LLMRequestRefusedException("something else is wrong")
+        return [[float(len(text)), 1.0] for text in inputs]
+
+
+def run_text_embedder(tmp_path, monkeypatch, texts, batch_size=50):
+    from processors.machine_learning import embed_text
+
+    class Posts:
+        num_rows = len(texts)
+
+        def iterate_items(self, processor=None, **kwargs):
+            return iter([{"id": index, "body": text} for index, text in enumerate(texts)])
+
+    class Output(FakeDataset):
+        def finish_with_warning(self, rows, warning):
+            self.num_rows, self.warning = rows, warning
+
+    client = PickyClient()
+    monkeypatch.setattr(embed_text, "resolve_model", lambda *args, **kwargs: ({"local_id": "m"}, {"_id": "s"}, None))
+    monkeypatch.setattr(embed_text.LLMServerClient, "get_client", lambda *args: client)
+
+    processor = embed_text.GenerateTextEmbeddings.__new__(embed_text.GenerateTextEmbeddings)
+    processor.dataset, processor.source_dataset = Output(tmp_path, name="embeddings"), Posts()
+    processor.config, processor.log, processor.interrupted = None, None, False
+    processor.parameters = {"model": "m", "columns": ["body"], "amount": 0, "batch_size": batch_size,
+                            "save_annotations": True}
+    processor.annotated = []
+    processor.save_annotations = lambda annotations, **kwargs: processor.annotated.extend(annotations)
+    processor.client = client
+    processor.process()
+    return processor
+
+
+def test_one_refused_text_does_not_cost_the_others(tmp_path, monkeypatch):
+    texts = ["short"] * 120
+    texts[70] = "much too long for this model"
+    processor = run_text_embedder(tmp_path, monkeypatch, texts)
+    rows = read_rows(processor)
+
+    assert [row["id"] for row in rows] == list(range(120))
+    assert [row["id"] for row in rows if not row["embedding"]] == [70]
+    assert rows[70]["embedding_error"] == "text is too long"
+    assert processor.dataset.num_rows == 120
+    assert "embeddings for 119 items. 1 item(s) could not be embedded; see the dataset log" in processor.dataset.warning
+    assert any("item 70: text is too long" in line for line in processor.dataset.logs)
+    assert 70 not in [annotation["item_id"] for annotation in processor.annotated]
+    # only the batch with the refused text is sent again, one by one
+    assert processor.client.requests == 3 + 50
+
+
+def test_long_texts_do_not_stop_the_run(tmp_path, monkeypatch):
+    processor = run_text_embedder(tmp_path, monkeypatch, ["much too long for this model"] * 40 + ["short"] * 50)
+    assert "40 item(s) could not be embedded" in processor.dataset.warning
     assert "Stopped" not in processor.dataset.warning
 
 
-def test_failures_in_a_row_stop_but_keep_what_was_embedded(tmp_path, monkeypatch):
-    """A server that goes down fails every file; the work before that is kept."""
-    script = [True] * 5 + [False] + [True] + [False] * 12
-    processor = run_media_embedder(tmp_path, monkeypatch, script)
-
-    # finished with a warning, not an error, and with the vectors it made
-    assert processor.dataset.error is None
-    assert processor.dataset.num_rows == 6
-    assert "Stopped after 10 images in a row" in processor.dataset.warning
-    assert "11 images could not be embedded in total" in processor.dataset.warning
-    with processor.dataset.path.open(encoding="utf-8") as infile:
-        assert len(infile.readlines()) == 6
+def test_the_reason_is_given_if_all_texts_are_too_long(tmp_path, monkeypatch):
+    processor = run_text_embedder(tmp_path, monkeypatch, ["much too long for this model"] * 40)
+    assert processor.dataset.error == "text is too long"
 
 
-def test_failing_from_the_start_is_still_an_error(tmp_path, monkeypatch):
-    processor = run_media_embedder(tmp_path, monkeypatch, [False] * 12)
-    assert "Stopped after 10 images in a row" in processor.dataset.error
-    assert processor.dataset.num_rows == 0
+@pytest.mark.parametrize("refused, stops", [(9, False), (10, True)])
+def test_texts_refused_for_another_reason_stop_the_run(tmp_path, monkeypatch, refused, stops):
+    """E.g. because the model crashed. Ollama also calls that a bad request."""
+    texts = ["short"] * 50 + ["odd"] * refused + ["short"] * 20
+    processor = run_text_embedder(tmp_path, monkeypatch, texts)
+
+    # everything up to then is kept, including the last refused text
+    assert processor.dataset.num_rows == len(read_rows(processor)) == (60 if stops else 79)
+    assert ("10 items in a row were refused" in processor.dataset.warning) is stops
+    assert ("something else is wrong" in processor.dataset.warning) is stops
+
+
+def test_a_model_that_refuses_all_texts_stops_the_run(tmp_path, monkeypatch):
+    processor = run_text_embedder(tmp_path, monkeypatch, ["odd"] * 500)
+    assert "10 items in a row were refused" in processor.dataset.error
+    assert processor.client.requests == 1 + 10
+
+
+def test_a_server_that_goes_down_keeps_the_texts_already_embedded(tmp_path, monkeypatch):
+    processor = run_text_embedder(tmp_path, monkeypatch, ["short"] * 60 + ["gone"] * 60)
+    assert processor.dataset.num_rows == len(read_rows(processor)) == 50
+    assert "Stopped before all items were embedded: could not reach the server" in processor.dataset.warning
+
+
+def test_rows_are_counted_when_they_are_written(tmp_path, monkeypatch):
+    """The server goes down in the middle of a batch that also has a refused text."""
+    texts = ["short"] * 50 + ["much too long for this model"] + ["short"] * 48 + ["gone"]
+    processor = run_text_embedder(tmp_path, monkeypatch, texts)
+    assert processor.dataset.num_rows == len(read_rows(processor)) == 50
+
+
+@pytest.mark.parametrize("status, exception", [
+    (400, LLMRequestRefusedException), (413, LLMRequestRefusedException),
+    (500, LLMServerUnavailableException), (429, LLMServerUnavailableException),
+    (401, LLMServerException), (404, LLMServerException), (501, LLMServerException),
+])
+def test_status_codes_tell_what_kind_of_problem_it_is(status, exception):
+    from common.lib.llm.llm_client import get_request_error
+    assert type(get_request_error(status, "message")) is exception
+
+
+@pytest.mark.parametrize("status, message", [
+    (400, 'Ollama server returned status 400: {"error":"the input length exceeds the context length"}'),
+    (413, 'Ollama server returned status 413: {"error":"the input length exceeds the context length"}'),
+    (400, "This model's maximum context length is 8192 tokens. However, your prompt contains 9000 tokens."),
+])
+def test_texts_that_are_too_long_are_recognised(status, message):
+    from common.lib.llm.llm_client import get_request_error
+    assert type(get_request_error(status, message)) is LLMInputTooLongException
+
+
+def test_rows_without_an_embedding_are_left_out_of_the_analysis():
+    from types import SimpleNamespace
+    from common.lib.embeddings import read_embedding_matrix
+
+    rows = [{"embedding": [1.0, 2.0]}, {"embedding": [], "embedding_error": "too long"}, {"embedding": [3.0, 4.0]}]
+    dataset = SimpleNamespace(iterate_items=lambda *args, **kwargs: (SimpleNamespace(original=row) for row in rows))
+    matrix, positions, _ = read_embedding_matrix(dataset, limit=10)
+
+    assert matrix.tolist() == [[1.0, 2.0], [3.0, 4.0]]
+    assert positions == [0, 2]
 
 
 # --------------------------------------------------------------------------- #

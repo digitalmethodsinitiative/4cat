@@ -174,3 +174,25 @@ class LLMServerException(FourcatException):
     Raise when an LLM server request fails or returns something unusable
     """
     pass
+
+
+class LLMRequestRefusedException(LLMServerException):
+    """
+    Raise when an LLM server works, but refuses a particular request.
+    """
+    pass
+
+
+class LLMInputTooLongException(LLMRequestRefusedException):
+    """
+    Raise when an LLM server refuses a request because the text is longer than
+    the model can read
+    """
+    pass
+
+
+class LLMServerUnavailableException(LLMServerException):
+    """
+    Raise when an LLM server cannot be reached.
+    """
+    pass
