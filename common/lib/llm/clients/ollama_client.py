@@ -128,7 +128,7 @@ class OllamaClient(LLMServerClient):
         return tasks if tasks else ["generate"]
 
     def embed(self, model_id: str, inputs: list, media: list | None = None, timeout: int = 300,
-              text_as_instruction: bool = False, dimensions: int | None = None) -> list[list[float]]:
+              instruction: str | None = None, dimensions: int | None = None) -> list[list[float]]:
         """
         Embed inputs via Ollama's `/api/embed` endpoint.
 
@@ -147,8 +147,8 @@ class OllamaClient(LLMServerClient):
         :param list media:  Optional media per item, a descriptor or a list of
           them, see `LLMServerClient.as_descriptors`.
         :param int timeout:  Request timeout in seconds.
-        :param bool text_as_instruction:  Unused here since Ollama has no 'system prompt'
-          you can add to the embedding as e.g. Qwen3 embedding does.
+        :param str instruction:  Not supported, since Ollama has no separate field
+          for it.
         :param int dimensions:  Truncate vectors to this many dimensions.
         :returns list[list[float]]:  One vector per input, in input order.
         :raises LLMServerException
@@ -160,6 +160,13 @@ class OllamaClient(LLMServerClient):
             raise LLMServerException(
                 f"Got media for {len(media)} items but {len(inputs)} inputs; each input needs its own entry "
                 f"(use an empty string as the text if there is none)")
+
+        if instruction:
+            # sent as text, it would change every vector without reliably
+            # steering the model
+            raise LLMServerException(
+                "Ollama does not support a separate prompt or instruction for embeddings. Leave it empty, or use a "
+                "model on an OpenAI-compatible server that supports this, such as vLLM.")
 
         payload = {"model": model_id, "input": self.build_input(inputs, media)}
         if dimensions:

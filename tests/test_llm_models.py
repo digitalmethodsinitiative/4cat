@@ -427,11 +427,8 @@ def test_media_embed_keys_each_modality_separately(openai_client, monkeypatch):
         "type": "audio_url", "audio_url": {"url": "data:audio/wav;base64,WFla"}}
 
 
-def test_media_embed_can_send_the_text_as_an_instruction(openai_client, monkeypatch):
-    """
-    An instruction steers the embedding from the system turn; left in the user
-    turn it would be embedded along with the video.
-    """
+def test_media_embed_keeps_instruction_and_text_apart(openai_client, monkeypatch):
+    """The instruction goes in the system message, a caption goes with the video."""
     sent = {}
 
     def fake_post(url, headers=None, json=None, timeout=None):
@@ -440,19 +437,20 @@ def test_media_embed_can_send_the_text_as_an_instruction(openai_client, monkeypa
 
     monkeypatch.setattr(openai_client._session, "post", fake_post)
     media = [{"type": "video", "mime": "video/mp4", "data": "QUJD"}]
-    openai_client.embed("m", ["Represent the video."], media=media, text_as_instruction=True)
+    openai_client.embed("m", ["a caption"], media=media, instruction="Represent the video.")
 
     system, user, assistant = sent["body"]["messages"]
     assert system == {"role": "system", "content": [{"type": "text", "text": "Represent the video."}]}
     assert user == {"role": "user",
-                    "content": [{"type": "video_url", "video_url": {"url": "data:video/mp4;base64,QUJD"}}]}
+                    "content": [{"type": "video_url", "video_url": {"url": "data:video/mp4;base64,QUJD"}},
+                                {"type": "text", "text": "a caption"}]}
     # left open, so the prompt ends where the model takes its vector
     assert assistant == {"role": "assistant", "content": [{"type": "text", "text": ""}]}
     assert sent["body"]["continue_final_message"] is True
     assert sent["body"]["add_special_tokens"] is True
 
 
-def test_media_embed_without_text_sends_no_system_turn(openai_client, monkeypatch):
+def test_media_embed_without_instruction_sends_no_system_turn(openai_client, monkeypatch):
     """No instruction means the model's chat template supplies its default."""
     sent = {}
 
@@ -462,19 +460,37 @@ def test_media_embed_without_text_sends_no_system_turn(openai_client, monkeypatc
 
     monkeypatch.setattr(openai_client._session, "post", fake_post)
     openai_client.embed("m", [""], media=[{"type": "image", "mime": "image/jpeg", "data": "QUJD"}],
-                        text_as_instruction=True)
+                        instruction="")
 
     assert [message["role"] for message in sent["body"]["messages"]] == ["user", "assistant"]
 
 
-def test_ollama_has_no_separate_instruction_channel(client):
-    """
-    The media processor passes the flag to whichever client it has. Ollama has
-    no system role on this endpoint, so the text simply accompanies the media
-    either way - the flag must not change the payload or raise.
-    """
-    media = [{"type": "image", "data": "IMG"}]
-    assert client.build_input(["describe"], media) == [{"text": "describe", "image": "IMG"}]
+@pytest.mark.parametrize("media", [None, [{"type": "image", "data": "IMG"}]])
+def test_ollama_refuses_an_instruction(client, monkeypatch, media):
+    """Ollama can only take it as text, which changes the result without reliably steering it."""
+    sent = []
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        sent.append(json["input"])
+        return FakeResponse(payload={"embeddings": [[0.1]]})
+
+    monkeypatch.setattr(client._session, "post", fake_post)
+
+    with pytest.raises(LLMServerException, match="does not support a separate prompt or instruction"):
+        client.embed("m", ["some text"], media=media, instruction="Represent the image.")
+    assert sent == []
+
+    # an empty instruction is fine, and text is still embedded
+    client.embed("m", ["some text"], media=media, instruction="")
+    assert sent == [[{"text": "some text", "image": "IMG"}] if media else ["some text"]]
+
+
+def test_instruction_for_text_is_refused_rather_than_ignored(openai_client, monkeypatch):
+    """The request for text has no place for an instruction."""
+    monkeypatch.setattr(openai_client._session, "post", lambda *args, **kwargs: pytest.fail("should not be sent"))
+
+    with pytest.raises(LLMServerException, match="only supported when embedding media"):
+        openai_client.embed("m", ["some text"], instruction="Identify the topic.")
 
 
 def test_media_embed_rejects_a_length_mismatch(openai_client):

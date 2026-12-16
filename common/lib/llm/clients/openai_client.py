@@ -91,7 +91,7 @@ class OpenAICompatibleClient(LLMServerClient):
         return []
 
     def embed(self, model_id: str, inputs: list, media: list | None = None, timeout: int = 300,
-              text_as_instruction: bool = False, dimensions: int | None = None) -> list[list[float]]:
+              instruction: str | None = None, dimensions: int | None = None) -> list[list[float]]:
         """
         Embed via the server's OpenAI-compatible `/v1/embeddings` endpoint.
 
@@ -118,9 +118,9 @@ class OpenAICompatibleClient(LLMServerClient):
         :param list media:  Optional media descriptors, one per input - see
           `LLMServerClient.embed`.
         :param int timeout:  Request timeout in seconds.
-        :param bool text_as_instruction:  With media, send `inputs[i]` as a
-          system message that steers the embedding (e.g. Qwen3-VL-Embedding's
-          instruction), rather than as text embedded along with the media.
+        :param str instruction:  Sent as a system message with each item, as e.g.
+          Qwen3-VL-Embedding expects. Only supported with media, since the
+          request for text has no place for it.
         :returns list[list[float]]:  One vector per input, in input order.
         :raises LLMServerException:  On transport failure, an error response, or
           a vector count that does not match the input count.
@@ -132,6 +132,11 @@ class OpenAICompatibleClient(LLMServerClient):
             raise LLMServerException(
                 f"Got {len(media)} media items for {len(inputs)} inputs; each input needs exactly one media entry "
                 f"(use an empty string as the text if there is none)")
+
+        if instruction and not media:
+            raise LLMServerException(
+                "A separate prompt or instruction is only supported when embedding media. For text, add it to the "
+                "text itself, in the format the model expects.")
 
         if not media:
             payload = {"model": model_id, "input": list(inputs)}
@@ -146,10 +151,10 @@ class OpenAICompatibleClient(LLMServerClient):
             # Ollama, this API fuses a whole content array into a single vector
             user_content = [self._media_content_part(part) for part in self.as_descriptors(item_media)]
 
-            # an instruction is like a system prompt, other text should be part of the embedded content
-            if text and text_as_instruction:
-                messages.append({"role": "system", "content": [{"type": "text", "text": text}]})
-            elif text:
+            if instruction:
+                messages.append({"role": "system", "content": [{"type": "text", "text": instruction}]})
+
+            if text:
                 user_content.append({"type": "text", "text": text})
 
             messages.append({"role": "user", "content": user_content})

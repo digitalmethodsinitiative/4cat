@@ -188,7 +188,7 @@ class LLMServerClient:
         return list(item_media) if isinstance(item_media, (list, tuple)) else [item_media]
 
     def embed(self, model_id: str, inputs: list, media: list | None = None, timeout: int = 300,
-              text_as_instruction: bool = False, dimensions: int | None = None) -> list[list[float]]:
+              instruction: str | None = None, dimensions: int | None = None) -> list[list[float]]:
         """
         Embed one or more inputs, returning one vector per input.
 
@@ -200,7 +200,8 @@ class LLMServerClient:
 
         :param str model_id:  Model ID *within this server's context* (i.e. a
           `local_id`, not a global model ID).
-        :param list inputs:  Inputs to embed.
+        :param list inputs:  Texts to embed. With media, `inputs[i]` is embedded
+          together with `media[i]`, and may be an empty string.
         :param list media:  Optional media to embed, one entry per input and
           paired by index, for servers that support multimodal embedding. Each
           entry is a descriptor dict:
@@ -213,10 +214,10 @@ class LLMServerClient:
         :param int dimensions:  Truncate each vector to this many dimensions,
           for models trained with Matryoshka representation learning. `None`
           keeps the model's full output.
-        :param bool text_as_instruction:  With media, treat `inputs[i]` as an
-
-          instruction that steers the embedding rather than as text to embed
-          along with the media. Clients without such a distinction ignore it.
+        :param str instruction:  What the model should pay attention to, for all
+          inputs. Only for servers with a separate place for it; other clients
+          must raise an exception rather than add it to the text, since each
+          model expects its own format there.
         :returns list[list[float]]:  One vector per input, in input order.
         """
         raise LLMServerException(
