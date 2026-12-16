@@ -191,43 +191,6 @@ class OpenAICompatibleClient(LLMServerClient):
         key = {"video": "video_url", "audio": "audio_url"}.get(media_type, "image_url")
         return {"type": key, key: {"url": url}}
 
-    def _post_embeddings(self, payload: dict, timeout: int, expected: int) -> list[list[float]]:
-        """
-        POST one embeddings request and get the vectors from the response.
-
-        :param dict payload:  Request body.
-        :param int timeout:  Request timeout in seconds.
-        :param int expected:  How many vectors the response must contain.
-        :return list[list[float]]:  Vectors, ordered by the response `index`
-          field - the API does not promise to return them in input order.
-        """
-        url = f"{self.base_url}/v1/embeddings"
-        try:
-            response = self._session.post(url, headers=self._headers, json=payload, timeout=timeout)
-        except requests.RequestException as e:
-            raise LLMServerException(f"Could not reach {url}: {e}")
-
-        if response.status_code == 404:
-            raise LLMServerException(
-                f"{url} does not exist on this server.")
-
-        if response.status_code != 200:
-            raise LLMServerException(
-                f"Server returned status {response.status_code} while embedding with model "
-                f"'{payload.get('model')}': {response.text[:500]}")
-
-        try:
-            data = response.json().get("data", [])
-        except ValueError as e:
-            raise LLMServerException(f"Server returned invalid JSON while embedding: {e}")
-
-        if len(data) != expected:
-            raise LLMServerException(
-                f"Server returned {len(data)} embeddings for {expected} input(s); cannot map vectors back to items")
-
-        ordered = sorted(data, key=lambda row: row.get("index", 0))
-        return [row["embedding"] for row in ordered]
-
     def parse_supported_media_types(self, meta: dict) -> list[str]:
         """
         Derive the media types a model supports from its LiteLLM metadata.
