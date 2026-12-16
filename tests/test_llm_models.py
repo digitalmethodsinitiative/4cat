@@ -267,6 +267,30 @@ def test_prompt_compass_follows_the_task_chosen_by_admin(config):
     assert [card["requires"] for card in cards] == ["model==gen"]
 
 
+@pytest.mark.parametrize("given_key, passed_key", [("secret", "secret"), (None, "")])
+def test_prompt_compass_passes_on_the_api_key_and_names_the_model(config, given_key, passed_key):
+    from processors.machine_learning.llm_prompter import LLMPrompter
+    from processors.machine_learning.prompt_compass import PromptCompassRunner
+
+    model_id = "ollama://localhost/org/test-model:1b"
+    config.settings["llm.available_models"][model_id] = {
+        "name": "Test model (1B)", "local_id": "org/test-model:1b", "server": "ollama-test"}
+    config.settings["llm.enabled_models"] = [model_id]
+
+    runner = SimpleNamespace(
+        config=config,
+        dataset=SimpleNamespace(update_label=lambda label: None),
+        get_prompt_library=lambda config: [{"name": "Find Topic"}],
+        parameters={"model": model_id, "api_key": given_key, "task": "task-1", "task-1": "Topic of [body]?",
+                    "temperature": 0.1})
+    parameters = PromptCompassRunner.get_processor_pipeline(runner)[0]["parameters"]
+
+    assert parameters["annotation_label"] == "find_topic:org/test-model:1b"
+    assert parameters["api_key"] == passed_key
+    # so that it is not kept with the dataset
+    assert LLMPrompter.get_options(config=config)["api_key"]["sensitive"]
+
+
 # --------------------------------------------------------------------------- #
 # name-based task fallback (servers that report no capabilities)
 

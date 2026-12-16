@@ -13,7 +13,7 @@ from common.lib.exceptions import (
     QueryNeedsExplicitConfirmationException,
 )
 
-from common.lib.llm.llm_client import get_available_models
+from common.lib.llm.llm_client import get_available_models, resolve_model
 from processors.machine_learning.llm_prompter import LLMPrompter
 
 class PromptCompassRunner(ProcessorPreset):
@@ -198,10 +198,13 @@ class PromptCompassRunner(ProcessorPreset):
             task = prompt_library[int(self.parameters.get("task").split("-")[1]) - 1]
             short_name = task.get("label", task["name"])
             label = short_name.lower().replace(" ", "_")
-            model_name = self.parameters['model'].split("/")[1]
-            label = f"{label}:{model_name}"
         except (TypeError, IndexError):
             pass
+
+        # add the model, so that results of different models can be told apart
+        model, _, _ = resolve_model(self.config, self.parameters.get("model"))
+        if label and model:
+            label = f"{label}:{model['local_id']}"
 
         if short_name:
             self.dataset.update_label(f"PromptCompass ({short_name})")
@@ -212,6 +215,8 @@ class PromptCompassRunner(ProcessorPreset):
                 "type": "llm-prompter",
                 "parameters": {
                     "model": self.parameters.get("model"),
+                    # removed from the saved parameters when the LLM Prompter starts
+                    "api_key": self.parameters.get("api_key") or "",
                     "prompt": self.parameters[self.parameters["task"]],
                     "structured_output": False,
                     "temperature": self.parameters["temperature"],
