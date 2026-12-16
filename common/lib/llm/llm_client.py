@@ -222,8 +222,47 @@ class LLMServerClient:
         """
         raise LLMServerException(
             f"Embedding is not supported for {self.server_config.get('type', 'this')} connections, so the model "
-            f"'{model_id}' cannot be used to generate embeddings. Use a model on an Ollama or OpenAI-compatible "
-            f"connection instead.")
+            f"'{model_id}' cannot be used to generate embeddings. Use a model on an Ollama, LiteLLM or "
+            f"OpenAI-compatible connection instead.")
+
+    def _post_embeddings(self, payload: dict, timeout: int, expected: int) -> list[list[float]]:
+        """
+        Send one request to an OpenAI-style embeddings endpoint and get the
+        vectors from the response.
+
+        :param dict payload:  Request body.
+        :param int timeout:  Request timeout in seconds.
+        :param int expected:  How many vectors the response must contain.
+        :return list[list[float]]:  Vectors, ordered by the response `index`
+          field - the API does not promise to return them in input order.
+        """
+        url = f"{self.base_url}/v1/embeddings"
+        try:
+            response = self._session.post(url, headers=self._headers, json=payload, timeout=timeout)
+        except requests.RequestException as e:
+            raise LLMServerException(f"Could not reach {url}: {e}")
+
+        if response.status_code == 404:
+            raise LLMServerException(
+                f"{url} does not exist on this server, or the model behind it cannot be used for embeddings: "
+                f"{response.text[:500]}")
+
+        if response.status_code != 200:
+            raise LLMServerException(
+                f"Server returned status {response.status_code} while embedding with model "
+                f"'{payload.get('model')}': {response.text[:500]}")
+
+        try:
+            data = response.json().get("data", [])
+        except ValueError as e:
+            raise LLMServerException(f"Server returned invalid JSON while embedding: {e}")
+
+        if len(data) != expected:
+            raise LLMServerException(
+                f"Server returned {len(data)} embeddings for {expected} input(s); cannot map vectors back to items")
+
+        ordered = sorted(data, key=lambda row: row.get("index", 0))
+        return [row["embedding"] for row in ordered]
 
     def get_model_card_url(self, meta: dict) -> str:
         """

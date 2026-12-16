@@ -593,6 +593,47 @@ def test_wrong_vector_count_is_refused(openai_client, monkeypatch):
         openai_client.embed("m", ["one", "two"])
 
 
+@pytest.fixture
+def litellm_client():
+    from common.lib.llm.clients.litellm_client import LiteLLMClient
+    server = {"name": "l", "type": "litellm", "url": "http://proxy:4000", "auth_header": "Authorization: Bearer",
+              "auth_key": "SECRET", "_id": "l"}
+    return LiteLLMClient(DummyConfig(), server, log=None)
+
+
+def test_litellm_embeds_text(litellm_client, monkeypatch):
+    sent = {}
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        sent["url"], sent["headers"], sent["body"] = url, headers, json
+        return FakeResponse(payload={"data": [{"index": 1, "embedding": [2.0]}, {"index": 0, "embedding": [1.0]}]})
+
+    monkeypatch.setattr(litellm_client._session, "post", fake_post)
+
+    assert litellm_client.embed("my-embedder", ["one", "two"], dimensions=1) == [[1.0], [2.0]]
+    assert sent["url"] == "http://proxy:4000/v1/embeddings"
+    assert sent["headers"]["Authorization"] == "Bearer SECRET"
+    assert sent["body"] == {"model": "my-embedder", "input": ["one", "two"], "dimensions": 1}
+
+
+@pytest.mark.parametrize("unsupported", [{"media": [{"type": "image", "data": "IMG"}]}, {"instruction": "Find topics"}])
+def test_litellm_refuses_what_it_cannot_embed(litellm_client, monkeypatch, unsupported):
+    """Embedding only the text would give a result that looks fine but is not what was asked for."""
+    monkeypatch.setattr(litellm_client._session, "post", lambda *args, **kwargs: pytest.fail("should not be sent"))
+
+    with pytest.raises(LLMServerException, match="not supported"):
+        litellm_client.embed("my-embedder", ["a caption"], **unsupported)
+
+
+def test_not_found_error_includes_the_answer_of_the_server(litellm_client, monkeypatch):
+    """Through LiteLLM, a 404 can also come from the model behind it."""
+    monkeypatch.setattr(litellm_client._session, "post", lambda *args, **kwargs: FakeResponse(
+        status_code=404, payload={"error": "model has no embeddings"}, text="model has no embeddings"))
+
+    with pytest.raises(LLMServerException, match="model has no embeddings"):
+        litellm_client.embed("my-embedder", ["one"])
+
+
 # --------------------------------------------------------------------------- #
 # auth header spellings
 
