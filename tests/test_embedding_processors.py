@@ -1997,21 +1997,25 @@ def test_the_prompt_is_not_sent_to_a_server_that_has_no_place_for_it(monkeypatch
 class PickyClient:
     """Refuses a request if one of its texts is too long, like a real server."""
 
+    can_cut = True
+
     def __init__(self):
         self.requests = 0
 
-    def embed(self, model_id, inputs, media=None, instruction=None, dimensions=None):
+    def embed(self, model_id, inputs, media=None, instruction=None, dimensions=None, cut_long_texts=False):
         self.requests += 1
         if "gone" in inputs:
             raise LLMServerUnavailableException("could not reach the server")
-        if any(len(text) > 10 for text in inputs):
-            raise LLMInputTooLongException("text is too long")
         if "odd" in inputs:
             raise LLMRequestRefusedException("something else is wrong")
+        if cut_long_texts and self.can_cut:
+            inputs = [text[:10] for text in inputs]
+        if any(len(text) > 10 for text in inputs):
+            raise LLMInputTooLongException("text is too long")
         return [[float(len(text)), 1.0] for text in inputs]
 
 
-def run_text_embedder(tmp_path, monkeypatch, texts, batch_size=50):
+def run_text_embedder(tmp_path, monkeypatch, texts, batch_size=50, **parameters):
     from processors.machine_learning import embed_text
 
     class Posts:
@@ -2032,7 +2036,7 @@ def run_text_embedder(tmp_path, monkeypatch, texts, batch_size=50):
     processor.dataset, processor.source_dataset = Output(tmp_path, name="embeddings"), Posts()
     processor.config, processor.log, processor.interrupted = None, None, False
     processor.parameters = {"model": "m", "columns": ["body"], "amount": 0, "batch_size": batch_size,
-                            "save_annotations": True}
+                            "save_annotations": True, **parameters}
     processor.annotated = []
     processor.save_annotations = lambda annotations, **kwargs: processor.annotated.extend(annotations)
     processor.client = client
@@ -2061,6 +2065,29 @@ def test_long_texts_do_not_stop_the_run(tmp_path, monkeypatch):
     processor = run_text_embedder(tmp_path, monkeypatch, ["much too long for this model"] * 40 + ["short"] * 50)
     assert "40 item(s) could not be embedded" in processor.dataset.warning
     assert "Stopped" not in processor.dataset.warning
+
+
+def test_the_beginning_of_long_texts_can_be_embedded(tmp_path, monkeypatch):
+    """They do get an embedding, but it is still clear which ones were cut."""
+    texts = ["short"] * 20 + ["much too long for this model"] * 2 + ["short"] * 20
+    processor = run_text_embedder(tmp_path, monkeypatch, texts, long_texts="cut")
+    rows = read_rows(processor)
+
+    assert all(row["embedding"] for row in rows)
+    assert [row["id"] for row in rows if row["embedding_error"]] == [20, 21]
+    assert "only the beginning" in rows[20]["embedding_error"]
+    assert rows[20]["text"] == "much too long for this model"
+    assert "embeddings for 42 items. 2 item(s) were too long" in processor.dataset.warning
+    assert "could not be embedded" not in processor.dataset.warning
+    assert any("Item 20: The text is too long" in line for line in processor.dataset.logs)
+    assert len(processor.annotated) == 42
+
+
+def test_a_server_that_cannot_cut_texts_still_leaves_them_out(tmp_path, monkeypatch):
+    monkeypatch.setattr(PickyClient, "can_cut", False)
+    processor = run_text_embedder(tmp_path, monkeypatch, ["short", "much too long for this model"], long_texts="cut")
+    assert [bool(row["embedding"]) for row in read_rows(processor)] == [True, False]
+    assert "1 item(s) could not be embedded" in processor.dataset.warning
 
 
 def test_the_reason_is_given_if_all_texts_are_too_long(tmp_path, monkeypatch):

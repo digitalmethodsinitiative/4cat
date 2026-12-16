@@ -110,6 +110,19 @@ class GenerateTextEmbeddings(BasicProcessor):
                 "tooltip": "How many items to send to the server at once. Higher is faster but uses more memory on the "
                            "server; lower this if requests time out.",
             },
+            "long_texts": {
+                "type": UserInput.OPTION_CHOICE,
+                "help": "If a text is too long",
+                "options": {
+                    "skip": "Leave it out",
+                    "cut": "Embed only the beginning",
+                },
+                "default": "skip",
+                "tooltip": "Each model has a limit to how much text it can read. Either way, the dataset log and the "
+                           "'embedding_error' column show which items were too long.",
+                # LiteLLM has no common way to ask for this
+                "requires": "model!^=litellm://",
+            },
             "dimensions": {
                 "type": UserInput.OPTION_CHOICE,
                 "help": "Embedding size",
@@ -201,6 +214,7 @@ class GenerateTextEmbeddings(BasicProcessor):
         self.rows = 0  # one per item with text, also for those that could not be embedded
         self.embedded = 0
         self.refused = 0
+        self.cut = 0  # too long, so only the beginning was embedded
         self.last_refusal = ""
         self.refused_in_a_row = 0
         skipped = 0
@@ -262,10 +276,14 @@ class GenerateTextEmbeddings(BasicProcessor):
             status += (f". {self.refused:,} item(s) could not be embedded; see the dataset log or the 'embedding_error' "
                        f"column for the reasons")
 
+        if self.cut:
+            status += (f". {self.cut:,} item(s) were too long, so only the beginning was embedded; see the dataset log "
+                       f"or the 'embedding_error' column for which ones")
+
         if stopped:
             status += f". Stopped before all items were embedded: {stopped}"
 
-        if self.refused or stopped:
+        if self.refused or self.cut or stopped:
             self.dataset.finish_with_warning(self.rows, status)
             return
 
@@ -304,7 +322,8 @@ class GenerateTextEmbeddings(BasicProcessor):
         :param dict model:  Model metadata, as in `llm.available_models`
         :param list batch:  List of `(item ID, text)` tuples
         :return:  Generator of `(item ID, text, vector, error)` tuples. The
-          vector is empty if the item was refused, the error if it was not.
+          vector is empty if the item was refused. The error is empty if the
+          whole text was embedded.
         :raises LLMServerException:  If it makes no sense to continue
         """
         chosen = self.parameters.get("dimensions")
@@ -324,27 +343,50 @@ class GenerateTextEmbeddings(BasicProcessor):
             if self.interrupted:
                 raise ProcessorInterruptedException("Interrupted while generating embeddings")
 
+            vector, error = [], ""
             try:
                 vector = client.embed(model["local_id"], [text], dimensions=dimensions)[0]
                 self.refused_in_a_row = 0
-                yield item_id, text, vector, ""
-                continue
             except LLMInputTooLongException as e:
                 # the next text may be shorter, so this is no reason to stop
                 error = str(e)
                 self.refused_in_a_row = 0
+                if self.parameters.get("long_texts") == "cut":
+                    vector, error = self.embed_beginning(client, model, text, dimensions)
             except LLMRequestRefusedException as e:
                 error = str(e)
                 self.refused_in_a_row += 1
 
-            self.dataset.log(f"Could not embed item {item_id}: {error}")
-            self.refused += 1
-            self.last_refusal = error
-            yield item_id, text, [], error
+            if vector and error:
+                self.dataset.log(f"Item {item_id}: {error}")
+                self.cut += 1
+            elif error:
+                self.dataset.log(f"Could not embed item {item_id}: {error}")
+                self.refused += 1
+                self.last_refusal = error
+
+            yield item_id, text, vector, error
 
             if self.refused_in_a_row >= MAX_REFUSED:
                 raise LLMServerException(f"{self.refused_in_a_row:,} items in a row were refused, so there may be a "
                                          f"problem with the model or the server. {error}")
+
+    def embed_beginning(self, client, model, text: str, dimensions: int | None) -> tuple:
+        """
+        Embed as much of a long text as the model can read.
+
+        :param LLMServerClient client:  Client for the server hosting the model
+        :param dict model:  Model metadata, as in `llm.available_models`
+        :param str text:  Text that is too long for the model
+        :param int dimensions:  Embedding size, or `None` for the full size
+        :return tuple:  `(vector, message)`. The vector is empty if this was not
+          possible either.
+        """
+        try:
+            vector = client.embed(model["local_id"], [text], dimensions=dimensions, cut_long_texts=True)[0]
+            return vector, "The text is too long for this model, so only the beginning was embedded"
+        except LLMRequestRefusedException as e:
+            return [], str(e)
 
     def embed_batch(self, client, model, batch, outfile) -> None:
         """

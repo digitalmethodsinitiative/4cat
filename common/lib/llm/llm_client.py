@@ -213,7 +213,8 @@ class LLMServerClient:
         return list(item_media) if isinstance(item_media, (list, tuple)) else [item_media]
 
     def embed(self, model_id: str, inputs: list, media: list | None = None, timeout: int = 300,
-              instruction: str | None = None, dimensions: int | None = None) -> list[list[float]]:
+              instruction: str | None = None, dimensions: int | None = None,
+              cut_long_texts: bool = False) -> list[list[float]]:
         """
         Embed one or more inputs, returning one vector per input.
 
@@ -243,6 +244,9 @@ class LLMServerClient:
           inputs. Only for servers with a separate place for it; other clients
           must raise an exception rather than add it to the text, since each
           model expects its own format there.
+        :param bool cut_long_texts:  Embed only the beginning of a text that is
+          too long for the model, instead of raising an exception. Clients that
+          cannot do this must raise an exception.
         :returns list[list[float]]:  One vector per input, in input order.
         """
         raise LLMServerException(

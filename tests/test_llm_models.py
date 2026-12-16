@@ -445,6 +445,26 @@ def test_text_embed_uses_the_standard_input_field(openai_client, monkeypatch):
     assert vectors == [[0.1, 0.2], [0.3, 0.4]]
 
 
+@pytest.mark.parametrize("cut, ollama_field, vllm_fields", [
+    (False, False, {}),
+    (True, True, {"truncate_prompt_tokens": -1, "truncation_side": "right"}),
+])
+def test_long_texts_are_only_cut_if_asked_for(client, openai_client, monkeypatch, cut, ollama_field, vllm_fields):
+    sent = []
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        sent.append(json)
+        return FakeResponse(payload={"embeddings": [[0.1]], "data": [{"index": 0, "embedding": [0.1]}]})
+
+    monkeypatch.setattr(client._session, "post", fake_post)
+    monkeypatch.setattr(openai_client._session, "post", fake_post)
+    for server in (client, openai_client):
+        server.embed("m", ["one"], cut_long_texts=cut)
+
+    assert sent == [{"model": "m", "input": ["one"], "truncate": ollama_field},
+                    {"model": "m", "input": ["one"], **vllm_fields}]
+
+
 def test_media_embed_uses_messages_with_a_video_part(openai_client, monkeypatch):
     sent = {}
 
@@ -616,7 +636,8 @@ def test_litellm_embeds_text(litellm_client, monkeypatch):
     assert sent["body"] == {"model": "my-embedder", "input": ["one", "two"], "dimensions": 1}
 
 
-@pytest.mark.parametrize("unsupported", [{"media": [{"type": "image", "data": "IMG"}]}, {"instruction": "Find topics"}])
+@pytest.mark.parametrize("unsupported", [{"media": [{"type": "image", "data": "IMG"}]}, {"instruction": "Find topics"},
+                                         {"cut_long_texts": True}])
 def test_litellm_refuses_what_it_cannot_embed(litellm_client, monkeypatch, unsupported):
     """Embedding only the text would give a result that looks fine but is not what was asked for."""
     monkeypatch.setattr(litellm_client._session, "post", lambda *args, **kwargs: pytest.fail("should not be sent"))

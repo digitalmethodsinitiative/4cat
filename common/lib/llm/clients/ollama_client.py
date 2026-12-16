@@ -128,7 +128,8 @@ class OllamaClient(LLMServerClient):
         return tasks if tasks else ["generate"]
 
     def embed(self, model_id: str, inputs: list, media: list | None = None, timeout: int = 300,
-              instruction: str | None = None, dimensions: int | None = None) -> list[list[float]]:
+              instruction: str | None = None, dimensions: int | None = None,
+              cut_long_texts: bool = False) -> list[list[float]]:
         """
         Embed inputs via Ollama's `/api/embed` endpoint.
 
@@ -150,6 +151,8 @@ class OllamaClient(LLMServerClient):
         :param str instruction:  Not supported, since Ollama has no separate field
           for it.
         :param int dimensions:  Truncate vectors to this many dimensions.
+        :param bool cut_long_texts:  Embed only the beginning of a text that is
+          too long for the model, instead of raising an exception.
         :returns list[list[float]]:  One vector per input, in input order.
         :raises LLMServerException
         """
@@ -171,8 +174,8 @@ class OllamaClient(LLMServerClient):
         payload = {
             "model": model_id,
             "input": self.build_input(inputs, media),
-            # give an error if a text is too long, instead of leaving out the end without saying so
-            "truncate": False
+            # if not set, Ollama leaves out the end of a long text without saying so
+            "truncate": cut_long_texts
         }
         if dimensions:
             payload["dimensions"] = dimensions

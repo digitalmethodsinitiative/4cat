@@ -91,7 +91,8 @@ class OpenAICompatibleClient(LLMServerClient):
         return []
 
     def embed(self, model_id: str, inputs: list, media: list | None = None, timeout: int = 300,
-              instruction: str | None = None, dimensions: int | None = None) -> list[list[float]]:
+              instruction: str | None = None, dimensions: int | None = None,
+              cut_long_texts: bool = False) -> list[list[float]]:
         """
         Embed via the server's OpenAI-compatible `/v1/embeddings` endpoint.
 
@@ -121,6 +122,9 @@ class OpenAICompatibleClient(LLMServerClient):
         :param str instruction:  Sent as a system message with each item, as e.g.
           Qwen3-VL-Embedding expects. Only supported with media, since the
           request for text has no place for it.
+        :param bool cut_long_texts:  Embed only the beginning of a text that is
+          too long for the model, instead of raising an exception. Works with
+          vLLM; other servers may ignore or refuse it. Not used for media.
         :returns list[list[float]]:  One vector per input, in input order.
         :raises LLMServerException:  On transport failure, an error response, or
           a vector count that does not match the input count.
@@ -142,6 +146,9 @@ class OpenAICompatibleClient(LLMServerClient):
             payload = {"model": model_id, "input": list(inputs)}
             if dimensions:
                 payload["dimensions"] = dimensions
+            if cut_long_texts:
+                # -1 is as much as the model can read; 'right' leaves out the end
+                payload.update({"truncate_prompt_tokens": -1, "truncation_side": "right"})
             return self._post_embeddings(payload, timeout, len(inputs))
 
         vectors = []
