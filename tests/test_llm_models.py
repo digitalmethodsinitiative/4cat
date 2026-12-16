@@ -9,6 +9,9 @@ Tests for LLM model task capabilities:
 These need no server. Only the `LLMAdapter` test needs the LangChain stack; it
 is skipped where that is not installed.
 """
+from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
 
 from common.lib.exceptions import LLMServerException
@@ -227,6 +230,41 @@ def test_library_empty_when_no_model_supports_task():
         "llm.access": True,
     })
     assert get_model_library(config, task="embed") == {}
+
+
+# --------------------------------------------------------------------------- #
+# the processors that send prompts
+
+def test_prompt_processors_need_a_model_that_takes_prompts(config):
+    """With only embedding models enabled there is nothing to choose from."""
+    from processors.machine_learning.llm_prompter import LLMPrompter
+    from processors.machine_learning.prompt_compass import PromptCompassRunner
+
+    dataset = SimpleNamespace(get_extension=lambda: "csv")
+    for processor in (LLMPrompter, PromptCompassRunner):
+        config.settings["llm.enabled_models"] = ["gen", "emb"]
+        assert processor.is_compatible_with(dataset, config)
+
+        config.settings["llm.enabled_models"] = ["emb"]
+        assert not processor.is_compatible_with(dataset, config)
+
+
+def test_prompt_compass_follows_the_task_chosen_by_admin(config):
+    """The default model must be one of the options, and model cards must belong to one."""
+    from processors.machine_learning.prompt_compass import PromptCompassRunner
+
+    config.settings["PATH_ROOT"] = Path(__file__).parent.parent
+    config.settings["llm.enabled_models"] = ["gen", "both"]
+    config.settings["llm.model_tasks"] = {"both": ["embed"]}
+    for model_id, model in config.settings["llm.available_models"].items():
+        model["model_card"] = f"https://example.com/{model_id}"
+
+    options = PromptCompassRunner.get_options(config=config)
+    assert options["model"]["options"] == {"Test Ollama": {"gen": "Generative"}}
+    assert options["model"]["default"] == "gen"
+
+    cards = [option for option in options.values() if "model card" in option.get("help", "")]
+    assert [card["requires"] for card in cards] == ["model==gen"]
 
 
 # --------------------------------------------------------------------------- #
