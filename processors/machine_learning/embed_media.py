@@ -5,7 +5,9 @@ Shared behaviour for processors that embed media files via a multimodal model.
 import abc
 import base64
 import json
+import shutil
 import time
+import wave
 
 from datetime import datetime
 
@@ -245,7 +247,7 @@ class EmbedMedia(BasicProcessor):
             return None
 
         self.server_type = server["type"]
-
+    
         try:
             client = LLMServerClient.get_client(self.config, server, self.log)
         except ValueError as e:
@@ -264,6 +266,59 @@ class EmbedMedia(BasicProcessor):
         """
         with path.open("rb") as infile:
             return base64.b64encode(infile.read()).decode("utf-8")
+
+    def get_start_time(self, media_path, percentage: int) -> float:
+        """
+        Turn a percentage into a point in an audio or video file.
+
+        There is nothing left to read at the very end, so this never goes
+        further than one second before it.
+
+        :param Path media_path:  File to find the point in
+        :param int percentage:  How far into the file, 0 to 100
+        :return float:  Seconds from the start
+        """
+        duration = self.probe_duration(media_path)
+        return min(duration * percentage / 100, max(0.0, duration - 1))
+
+    def probe_duration(self, media_path) -> float:
+        """
+        Read the length of an audio or video file.
+
+        :param Path media_path:  File to measure
+        :return float:  Length in seconds, or 0.0 when it cannot be read
+        """
+        ffprobe = shutil.which("ffprobe".join(self.ffmpeg.rsplit("ffmpeg", 1))) if self.ffmpeg else None
+        if not ffprobe:
+            return 0.0
+
+        probe = self.run_interruptable_process([
+            ffprobe, "-v", "error", "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1", str(media_path),
+        ])
+
+        try:
+            return float(probe.stdout.decode("utf-8", errors="replace").strip())
+        except (ValueError, AttributeError):
+            # an unreadable duration is not worth failing over; start at 0
+            return 0.0
+
+    @staticmethod
+    def has_sound(wav_path) -> bool:
+        """
+        Check that a WAV file is not empty.
+
+        ffmpeg also writes a file when there was no audio to read. A server may
+        answer that with a general error, as if the server itself has a problem.
+
+        :param Path wav_path:  WAV file to check
+        :return bool:  Whether there is any audio in the file
+        """
+        try:
+            with wave.open(str(wav_path), "rb") as audio:
+                return audio.getnframes() > 0
+        except (OSError, EOFError, wave.Error):
+            return False
 
     def load_media_metadata(self):
         """

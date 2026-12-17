@@ -12,6 +12,7 @@ These import the processor classes directly and never touch a server.
 """
 import inspect
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -2706,7 +2707,18 @@ def test_accepts_audio_defaults_differ_per_server(parameters, wanted):
     assert video_processor(**parameters).accepts_audio() is wanted
 
 
-def container_processor(tmp_path, **parameters):
+def write_wav(path, frames):
+    """Write a WAV file with a number of audio samples, or an empty one for 0."""
+    import wave
+
+    with wave.open(str(path), "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(16000)
+        audio.writeframes(b"\x00\x00" * frames)
+
+
+def container_processor(tmp_path, sound_frames=100, **parameters):
     """A video processor wired up to a fake ffmpeg that writes a stub file."""
     from types import SimpleNamespace
 
@@ -2717,7 +2729,10 @@ def container_processor(tmp_path, **parameters):
 
     def fake_run(command, cleanup_paths=()):
         processor.commands.append(command)
-        Path(command[-1]).write_bytes(b"stub")
+        if command[-1].endswith(".wav"):
+            write_wav(command[-1], frames=sound_frames)
+        else:
+            Path(command[-1]).write_bytes(b"stub")
         return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
 
     processor.run_interruptable_process = fake_run
@@ -2751,13 +2766,76 @@ def test_container_path_sends_the_soundtrack_as_its_own_part(tmp_path):
     assert [part["type"] for part in payload] == ["video", "audio"]
     assert payload[1]["mime"] == "audio/wav"
     assert original_size == len(b"source video")
-    assert sent_size == 2 * len(b"stub")  # the clip and the audio both counted
+    assert sent_size == len(b"stub") + 244  # the clip and the audio both counted
 
     # the video itself is still muxed silent, and the audio is a second pass
     video_command, audio_command = processor.commands
     assert "-an" in video_command
     assert audio_command[audio_command.index("-t") + 1] == "12"
     assert "16000" in audio_command
+
+
+def test_empty_audio_is_not_sent_with_a_video(tmp_path):
+    """ffmpeg also writes a file when there is no audio, and a server can fail on that."""
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(b"source video")
+
+    processor = container_processor(tmp_path, sound_frames=0, container_audio=True)
+    payload, _, _ = processor.prepare_container(source, tmp_path / "compressed.mp4")
+    assert [part["type"] for part in payload] == ["video"]
+
+
+def test_an_audio_file_without_sound_is_reported(tmp_path):
+    from processors.machine_learning.embed_audio import EmbedAudio
+
+    source = tmp_path / "recording.mp3"
+    source.write_bytes(b"source audio")
+
+    fake = container_processor(tmp_path, sound_frames=0)
+    processor = EmbedAudio.__new__(EmbedAudio)
+    processor.parameters, processor.ffmpeg = {}, "ffmpeg"
+    processor.run_interruptable_process = fake.run_interruptable_process
+    processor.probe_duration = lambda path: 10.0
+    with pytest.raises(RuntimeError, match="no audio"):
+        processor.prepare_media(source, tmp_path / "trimmed.wav")
+
+
+@pytest.mark.parametrize("duration, percentage, start", [
+    (60, 0, 0), (60, 50, 30), (60, 100, 59),
+    # shorter than a second, or a length that could not be read
+    (0.5, 100, 0), (0, 50, 0),
+])
+def test_the_start_is_never_at_the_very_end(duration, percentage, start):
+    processor = video_processor()
+    processor.probe_duration = lambda path: duration
+    assert processor.get_start_time("clip.mp4", percentage) == start
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="ffmpeg is not installed")
+@pytest.mark.parametrize("size, expected", [
+    ("640x320", (100, 50)), ("320x640", (50, 100)),
+    # already small enough, so not made larger
+    ("60x40", (60, 40)),
+])
+def test_the_last_frame_fits_the_chosen_size(tmp_path, size, expected):
+    """Both the width and the height are limited, also for a vertical video."""
+    import base64
+    import io
+    import subprocess
+    from types import SimpleNamespace
+    from PIL import Image
+
+    source = tmp_path / "clip.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s={size}:r=10:d=2", str(source)],
+                   check=True)
+
+    processor = video_processor(frame_position=100, max_size=100, include_audio=False)
+    processor.ffmpeg = shutil.which("ffmpeg")
+    processor.dataset = SimpleNamespace(log=lambda message: None)
+    processor.run_interruptable_process = lambda command, cleanup_paths=(): subprocess.run(command, capture_output=True)
+
+    payload, _, _ = processor.prepare_frame_and_audio(source, tmp_path / "compressed.mp4")
+    assert Image.open(io.BytesIO(base64.b64decode(payload[0]["data"]))).size == expected
 
 
 def test_container_path_passes_paths_to_ffmpeg_unquoted(tmp_path):
