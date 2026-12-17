@@ -772,14 +772,31 @@ config_definition = {
         "tooltip": "Maximum number of images to show in the image visualization tab of a dataset. This is to prevent "
                    "issues with large datasets.",
     },
-    "embeddings.max_embeddings": {
+    "embeddings.max_texts_to_embed": {
+        "type": UserInput.OPTION_TEXT,
+        "default": 100000,
+        "coerce_type": int,
+        "help": "Maximum texts to embed",
+        "tooltip": "Maximum number of texts a single processor may make embeddings of. This keeps one large dataset "
+                   "from occupying the LLM server for a long time. '0' means no limit.",
+    },
+    "embeddings.max_media_to_embed": {
+        "type": UserInput.OPTION_TEXT,
+        "default": 10000,
+        "coerce_type": int,
+        "help": "Maximum media files to embed",
+        "tooltip": "Maximum number of images, videos or audio files a single processor may make embeddings of. Each "
+                   "file is sent to the LLM server separately, so this takes much longer than text. '0' means no "
+                   "limit.",
+    },
+    "embeddings.max_to_analyse": {
         "type": UserInput.OPTION_TEXT,
         "default": 100000,
         "coerce_type": int,
         "help": "Maximum embeddings to analyse",
-        "tooltip": "Maximum number of embeddings a single processor may read into memory at once, e.g. for clustering, "
-                   "or reducing dimensions, which need to hold every vector in memory at the same time. "
-                   "'0' means no limit.",
+        "tooltip": "Maximum number of embeddings a single processor may use, e.g. to cluster them, reduce their "
+                   "dimensions or compare them to a text. Most of these hold all embeddings in memory at once. '0' "
+                   "means no limit.",
     }
 }
 

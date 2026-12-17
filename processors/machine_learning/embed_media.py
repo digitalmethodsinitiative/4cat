@@ -12,7 +12,7 @@ import wave
 from datetime import datetime
 
 from backend.lib.processor import BasicProcessor
-from common.lib.embeddings import MAX_REFUSED, amount_option, items_to_read
+from common.lib.embeddings import MAX_MEDIA_TO_EMBED, MAX_REFUSED, amount_option, items_to_read
 from common.lib.exceptions import (LLMInputTooLongException, LLMRequestRefusedException, LLMServerException,
                                    LLMServerUnavailableException, ProcessorInterruptedException,
                                    QueryParametersException)
@@ -129,8 +129,8 @@ class EmbedMedia(BasicProcessor):
         options.update(cls.get_media_options(config))
 
         options["amount"] = {
-            **amount_option(config, f"Each {cls.media_label} is a separate request, so this is slow for large "
-                                    f"datasets.", default=100),
+            **amount_option(config, MAX_MEDIA_TO_EMBED, f"Each {cls.media_label} is a separate request, so this is "
+                                                        f"slow for large datasets.", default=100),
             "help": f"No. of {cls.media_label_plural}",
         }
         
@@ -379,7 +379,7 @@ class EmbedMedia(BasicProcessor):
 
         instruction = self.parameters.get("instruction", "").strip()
 
-        max_processed = items_to_read(self.parameters, self.config, self.source_dataset.num_rows)
+        max_processed = items_to_read(self.parameters, self.config, MAX_MEDIA_TO_EMBED, self.source_dataset.num_rows)
 
         staging_area = self.dataset.get_staging_area()
         output_path = staging_area.joinpath(self.working_filename)

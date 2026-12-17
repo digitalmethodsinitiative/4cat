@@ -5,7 +5,8 @@ import json
 
 from backend.lib.processor import BasicProcessor
 from common.lib.compatibility import Compatibility
-from common.lib.embeddings import EMBEDDING_QUEUE, amount_option, items_to_read, read_embedding_matrix
+from common.lib.embeddings import (EMBEDDING_QUEUE, MAX_TO_ANALYSE, amount_option, items_to_read,
+                                   read_embedding_matrix)
 from common.lib.exceptions import ProcessorInterruptedException, QueryParametersException
 from common.lib.item_mapping import MappedItem, value_or_missing
 from common.lib.user_input import UserInput
@@ -127,7 +128,7 @@ class ReduceEmbeddings(BasicProcessor):
                            "dataset is too small.",
                 "requires": "algorithm==tsne",
             },
-            "amount": amount_option(config, "Reduction slows down sharply on very large datasets."),
+            "amount": amount_option(config, MAX_TO_ANALYSE, "Reduction slows down sharply on very large datasets."),
         }
 
     @classmethod
@@ -199,7 +200,7 @@ class ReduceEmbeddings(BasicProcessor):
         with its coordinates. Holding the records themselves in between would
         keep every vector in memory a second time, as Python numbers.
         """
-        max_processed = items_to_read(self.parameters, self.config, self.source_dataset.num_rows)
+        max_processed = items_to_read(self.parameters, self.config, MAX_TO_ANALYSE, self.source_dataset.num_rows)
         algorithm = self.parameters.get("algorithm", "umap")
         dimensions = self.parameters.get("dimensions", 2)
 

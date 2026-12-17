@@ -621,7 +621,7 @@ def test_similarity_stops_at_the_admin_ceiling(tmp_path, monkeypatch):
 
     monkeypatch.setattr(module, "embed_query",
                         lambda *args, **kwargs: (module.np.asarray([1.0, 0.0]), {"local_id": "m"}, None))
-    monkeypatch.setattr(module, "items_to_read", lambda parameters, config, available: 2)
+    monkeypatch.setattr(module, "items_to_read", lambda parameters, config, setting, available: 2)
 
     rows, _ = run_similarity(tmp_path, [("a", 0.9), ("b", 0.8), ("c", 0.7)], sort=True)
 

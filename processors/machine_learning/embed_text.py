@@ -8,7 +8,7 @@ from datetime import datetime
 
 from backend.lib.processor import BasicProcessor
 from common.lib.compatibility import Compatibility
-from common.lib.embeddings import MAX_REFUSED, amount_option, items_to_read
+from common.lib.embeddings import MAX_REFUSED, MAX_TEXTS_TO_EMBED, amount_option, items_to_read
 from common.lib.exceptions import (LLMInputTooLongException, LLMRequestRefusedException, LLMServerException,
                                    ProcessorInterruptedException, QueryParametersException)
 from common.lib.item_mapping import MappedItem
@@ -96,10 +96,11 @@ class GenerateTextEmbeddings(BasicProcessor):
                 "help": "Column(s) to embed",
                 "default": "body",
                 "inline": True,
-                "tooltip": "Values of multiple columns are joined with a newline before being embedded.",
+                "tooltip": "Values of multiple columns are joined with a newline before being embedded. Empty values "
+                           "are left out.",
             },
-            "amount": amount_option(config, "Embedding is slower than it looks for large datasets; test on a sample "
-                                            "first.", default=100),
+            "amount": amount_option(config, MAX_TEXTS_TO_EMBED, "Embedding is slower than it looks for large datasets; "
+                                                                "test on a sample first.", default=100),
             "batch_size": {
                 "type": UserInput.OPTION_TEXT,
                 "help": "Items per request",
@@ -202,7 +203,7 @@ class GenerateTextEmbeddings(BasicProcessor):
             self.dataset.finish_with_error(str(e))
             return
 
-        max_processed = items_to_read(self.parameters, self.config, self.source_dataset.num_rows)
+        max_processed = items_to_read(self.parameters, self.config, MAX_TEXTS_TO_EMBED, self.source_dataset.num_rows)
         batch_size = self.parameters.get("batch_size", 50)
 
         self.dataset.update_status(f"Connecting to LLM server '{server['_id']}' with model '{model['local_id']}'")

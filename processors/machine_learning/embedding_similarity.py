@@ -10,7 +10,7 @@ import numpy as np
 
 from backend.lib.processor import BasicProcessor
 from common.lib.compatibility import Compatibility
-from common.lib.embeddings import amount_option, items_to_read
+from common.lib.embeddings import MAX_TO_ANALYSE, amount_option, items_to_read
 from common.lib.exceptions import LLMServerException, ProcessorInterruptedException, QueryParametersException
 from common.lib.llm.llm_client import LLMServerClient, resolve_model
 from common.lib.user_input import UserInput
@@ -121,8 +121,9 @@ class EmbeddingSimilarity(BasicProcessor):
                 "default": True,
                 "tooltip": "Put the most similar items first. Disable to keep the original order of the dataset.",
             },
-            "amount": amount_option(config, "Every item is scored and written out, and with annotations on, each one "
-                                            "also becomes a row in the database."),
+            "amount": amount_option(config, MAX_TO_ANALYSE, "Every item is scored and written out, and with "
+                                                            "annotations on, each one also becomes a row in the "
+                                                            "database."),
             "save_annotations": {
                 "type": UserInput.OPTION_ANNOTATION,
                 # the written label folds in the query text, which is not known
@@ -169,7 +170,7 @@ class EmbeddingSimilarity(BasicProcessor):
         query_norm = np.linalg.norm(query_vector)
 
         post_id_map = self.load_post_id_map()
-        max_items = items_to_read(self.parameters, self.config, self.source_dataset.num_rows)
+        max_items = items_to_read(self.parameters, self.config, MAX_TO_ANALYSE, self.source_dataset.num_rows)
 
         fieldnames = ["id", "post_ids", "text", "similarity", "compared_to", "model"]
         if self.source_dataset.type == CLUSTERED_EMBEDDINGS:

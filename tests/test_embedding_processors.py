@@ -2065,7 +2065,8 @@ def run_text_embedder(tmp_path, monkeypatch, texts, batch_size=50, **parameters)
         num_rows = len(texts)
 
         def iterate_items(self, processor=None, **kwargs):
-            return iter([{"id": index, "body": text} for index, text in enumerate(texts)])
+            return iter([{"id": index, **(text if isinstance(text, dict) else {"body": text})}
+                         for index, text in enumerate(texts)])
 
     class Output(FakeDataset):
         def finish_with_warning(self, rows, warning):
@@ -2521,13 +2522,13 @@ def test_normalising_happens_in_place():
 
 
 class CappedConfig:
-    """A config reader with only the embeddings ceiling set."""
+    """A config reader with only one of the limits for embeddings set."""
 
-    def __init__(self, maximum):
-        self.maximum = maximum
+    def __init__(self, maximum, setting="embeddings.max_to_analyse"):
+        self.maximum, self.setting = maximum, setting
 
     def get(self, name, default=None):
-        return self.maximum if name == "embeddings.max_embeddings" else default
+        return self.maximum if name == self.setting else default
 
 
 def test_the_matrix_is_no_bigger_than_the_rows_it_holds():
@@ -2572,28 +2573,61 @@ def test_vectors_read_across_several_batches_keep_their_order(monkeypatch):
 
 
 def test_the_admin_setting_caps_how_many_embeddings_are_read():
-    from common.lib.embeddings import items_to_read
+    from common.lib.embeddings import MAX_TO_ANALYSE, items_to_read
 
     # '0' means every item, but never more than the server allows
-    assert items_to_read({"amount": 0}, CappedConfig(50), 1000) == 50
+    assert items_to_read({"amount": 0}, CappedConfig(50), MAX_TO_ANALYSE, 1000) == 50
     # what the user asked for, when that is less
-    assert items_to_read({"amount": 10}, CappedConfig(50), 1000) == 10
+    assert items_to_read({"amount": 10}, CappedConfig(50), MAX_TO_ANALYSE, 1000) == 10
     # never more than the dataset holds
-    assert items_to_read({"amount": 0}, CappedConfig(50), 20) == 20
+    assert items_to_read({"amount": 0}, CappedConfig(50), MAX_TO_ANALYSE, 20) == 20
     # no ceiling set
-    assert items_to_read({"amount": 0}, CappedConfig(0), 1000) == 1000
-    assert items_to_read({"amount": 0}, None, 1000) == 1000
+    assert items_to_read({"amount": 0}, CappedConfig(0), MAX_TO_ANALYSE, 1000) == 1000
+    assert items_to_read({"amount": 0}, None, MAX_TO_ANALYSE, 1000) == 1000
 
 
 def test_the_amount_option_carries_the_admin_ceiling():
-    from common.lib.embeddings import amount_option
+    from common.lib.embeddings import MAX_TO_ANALYSE, amount_option
 
-    option = amount_option(CappedConfig(2500), "Slows down on large datasets.")
+    option = amount_option(CappedConfig(2500), MAX_TO_ANALYSE, "Slows down on large datasets.")
     assert option["default"] == 0 and option["max"] == 2500
     assert "2,500" in option["tooltip"]
 
     # without a ceiling the option has no maximum at all
-    assert "max" not in amount_option(CappedConfig(0), "Slows down on large datasets.")
+    assert "max" not in amount_option(CappedConfig(0), MAX_TO_ANALYSE, "Slows down on large datasets.")
+
+
+def test_texts_media_and_analysis_each_have_their_own_limit(monkeypatch):
+    from common.lib.config_definition import config_definition
+    from processors.machine_learning import embed_media, embed_text
+    from processors.machine_learning.cluster_embeddings import ClusterEmbeddings
+    from processors.machine_learning.embedding_similarity import EmbeddingSimilarity
+    from processors.machine_learning.reduce_embeddings import ReduceEmbeddings
+    from processors.visualisation.embedding_streams import EmbeddingStreams
+
+    for module in (embed_media, embed_text):
+        monkeypatch.setattr(module, "get_model_library", lambda *args, **kwargs: {})
+
+    limited_by = {
+        "embeddings.max_texts_to_embed": [embed_text.GenerateTextEmbeddings],
+        "embeddings.max_media_to_embed": [EmbedImages, EmbedVideos],
+        "embeddings.max_to_analyse": [ClusterEmbeddings, ReduceEmbeddings, EmbeddingSimilarity, EmbeddingStreams],
+    }
+    for setting in limited_by:
+        assert setting in config_definition
+        limited = [processor for processors in limited_by.values() for processor in processors
+                   if processor.get_options(config=CappedConfig(50, setting))["amount"].get("max") == 50]
+        assert limited == limited_by[setting]
+
+
+def test_the_limit_also_holds_when_texts_are_embedded(tmp_path, monkeypatch):
+    """The limit may have been lowered while the processor was waiting to run."""
+    from processors.machine_learning import embed_text
+
+    monkeypatch.setattr(embed_text, "items_to_read", lambda parameters, config, setting, available: (
+        3 if setting == "embeddings.max_texts_to_embed" else available))
+    processor = run_text_embedder(tmp_path, monkeypatch, ["short"] * 20)
+    assert len(read_rows(processor)) == 3
 
 
 def test_clustering_writes_records_back_unchanged_but_for_the_cluster(tmp_path):
