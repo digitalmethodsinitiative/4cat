@@ -90,6 +90,20 @@ class OpenAICompatibleClient(LLMServerClient):
 
         return []
 
+    @classmethod
+    def can_embed_media(cls, model: dict, media_type: str) -> bool:
+        """
+        Check whether a model can embed images, video or audio.
+
+        These servers do not report this for embedding models, so this is always
+        possible. A model that cannot do it returns an error when it is used.
+
+        :param dict model:  A single `llm.available_models` entry.
+        :param str media_type:  `"image"`, `"video"` or `"audio"`.
+        :return bool:  Always True
+        """
+        return True
+
     def embed(self, model_id: str, inputs: list, media: list | None = None, timeout: int = 300,
               instruction: str | None = None, dimensions: int | None = None,
               cut_long_texts: bool = False) -> list[list[float]]:

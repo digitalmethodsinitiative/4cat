@@ -195,6 +195,27 @@ def test_library_respects_enabled_models(config):
         assert "disabled" not in get_model_library(config, task=task).get("Test Ollama", {})
 
 
+@pytest.mark.parametrize("server_type, reported, media_type, expected", [
+    ("ollama", ["text", "image"], "image", True),
+    ("ollama", ["text", "image"], "video", True),  # sent as one frame
+    ("ollama", ["text", "image"], "audio", False),
+    ("ollama", ["text"], "image", False),
+    ("ollama", [], "image", True),  # not known
+    ("openai-like", ["text"], "video", True),  # these servers do not report it
+    ("litellm", ["text", "image"], "image", False),
+    ("thirdparty", ["text", "image"], "image", False),
+])
+def test_media_a_model_can_embed(config, server_type, reported, media_type, expected):
+    config.settings["llm.servers"]["ollama-test"]["type"] = server_type
+    config.settings["llm.available_models"]["emb"]["supported_media_types"] = reported
+
+    from common.lib.llm.llm_client import get_available_models, resolve_model
+    assert ("emb" in get_available_models(config, "embed", {media_type})) is expected
+    assert (resolve_model(config, "emb", "embed", {media_type})[0] is not None) is expected
+    # for text it does not matter
+    assert "emb" in get_available_models(config, "embed")
+
+
 def test_task_chosen_by_admin_replaces_the_detected_one(config):
     """The admin choice counts for the options list and when running."""
     config.settings["llm.model_tasks"] = {"gen": ["embed"], "legacy": ["generate", "embed"], "disabled": ["embed"]}

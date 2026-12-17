@@ -127,6 +127,23 @@ class OllamaClient(LLMServerClient):
         # If we can't tell, assume the model generates.
         return tasks if tasks else ["generate"]
 
+    @classmethod
+    def can_embed_media(cls, model: dict, media_type: str) -> bool:
+        """
+        Check whether a model can embed images, video or audio.
+
+        Ollama does not accept video, so one frame of it is sent as an image.
+
+        :param dict model:  A single `llm.available_models` entry.
+        :param str media_type:  `"image"`, `"video"` or `"audio"`.
+        :return bool:  False if it cannot, True if it can or if it is not known.
+        """
+        supported = model.get("supported_media_types")
+        if not supported:
+            return True
+
+        return ("image" if media_type == "video" else media_type) in supported
+
     def embed(self, model_id: str, inputs: list, media: list | None = None, timeout: int = 300,
               instruction: str | None = None, dimensions: int | None = None,
               cut_long_texts: bool = False) -> list[list[float]]:

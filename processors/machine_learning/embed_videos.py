@@ -164,7 +164,7 @@ class EmbedVideos(EmbedMedia):
 
         :return bool:  True when the model is served by Ollama
         """
-        return str(self.parameters.get("model", "")).startswith("ollama")
+        return self.server_type == "ollama"
 
     def accepts_audio(self) -> bool:
         """

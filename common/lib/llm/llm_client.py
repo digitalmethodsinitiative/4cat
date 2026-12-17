@@ -69,6 +69,26 @@ class LLMServerClient:
     server_config = {}
 
     @staticmethod
+    def get_client_class(server_type: str) -> type["LLMServerClient"]:
+        """
+        Get the client class for a type of LLM server
+
+        :param str server_type:  Server type, e.g. `"ollama"`
+        :return type:  The client class
+        """
+        # in-line import because we otherwise get circular import shenanigans
+        from common.lib.llm.clients.ollama_client import OllamaClient
+        from common.lib.llm.clients.litellm_client import LiteLLMClient
+        from common.lib.llm.clients.openai_client import OpenAICompatibleClient
+        from common.lib.llm.clients.thirdparty_client import ThirdPartyClient
+
+        for client_type in (OllamaClient, LiteLLMClient, OpenAICompatibleClient, ThirdPartyClient):
+            if client_type.type == server_type:
+                return client_type
+
+        raise ValueError(f"LLMServerClient: Unknown server type {server_type}")
+
+    @staticmethod
     def get_client(config, server_config: dict, log) -> "LLMServerClient":
         """
         Get a client for an LLM server
@@ -80,17 +100,8 @@ class LLMServerClient:
           4CAT
         :return LLMServerClient:  A client object appropriate for the server.
         """
-        # in-line import because we otherwise get circular import shenanigans
-        from common.lib.llm.clients.ollama_client import OllamaClient
-        from common.lib.llm.clients.litellm_client import LiteLLMClient
-        from common.lib.llm.clients.openai_client import OpenAICompatibleClient
-        from common.lib.llm.clients.thirdparty_client import ThirdPartyClient
-
-        for client_type in (OllamaClient, LiteLLMClient, OpenAICompatibleClient, ThirdPartyClient):
-            if client_type.type == server_config["type"]:
-                return client_type(config, server_config, log=log)
-
-        raise ValueError(f"LLMServerClient: Unknown server type {server_config['type']}")
+        client_class = LLMServerClient.get_client_class(server_config["type"])
+        return client_class(config, server_config, log=log)
 
     def __init__(self, config, server_config: dict, timeout: int = 10, log=None) -> None:
         """
@@ -211,6 +222,21 @@ class LLMServerClient:
             return []
 
         return list(item_media) if isinstance(item_media, (list, tuple)) else [item_media]
+
+    @classmethod
+    def can_embed_media(cls, model: dict, media_type: str) -> bool:
+        """
+        Check whether a model on this type of server can embed images, video or
+        audio.
+
+        Not possible by default. Clients with an `embed()` that accepts media
+        override this.
+
+        :param dict model:  A single `llm.available_models` entry.
+        :param str media_type:  `"image"`, `"video"` or `"audio"`.
+        :return bool:  False if it cannot, True if it can or if it is not known.
+        """
+        return False
 
     def embed(self, model_id: str, inputs: list, media: list | None = None, timeout: int = 300,
               instruction: str | None = None, dimensions: int | None = None,
@@ -373,7 +399,7 @@ def supports_task(model: dict, task: str = "generate") -> bool:
     return task in model.get("supported_tasks", ["generate"])
 
 
-def get_available_models(config, task: str = "generate") -> dict:
+def get_available_models(config, task: str = "generate", media_types: set | None = None) -> dict:
     """
     Return which models are available to a particular user
 
@@ -383,6 +409,8 @@ def get_available_models(config, task: str = "generate") -> dict:
     :param config:  4CAT config reader (context-aware, so per-user `llm.access`
       is respected)
     :param str task:  Task the model must support - `"generate"` or `"embed"`.
+    :param set media_types:  Media types of which the model must be able to embed
+      at least one, e.g. `{"image"}`
     :return dict:  `{model ID: model entry}`
     """
     available_models = config.get("llm.available_models", {})
@@ -391,6 +419,7 @@ def get_available_models(config, task: str = "generate") -> dict:
         enabled_model_ids = [_ for _ in enabled_model_ids if _.startswith("thirdparty")]
 
     chosen_tasks = config.get("llm.model_tasks", {}) or {}
+    servers = config.get("llm.servers", {})
 
     models = {}
     for model_id, model in available_models.items():
@@ -400,22 +429,35 @@ def get_available_models(config, task: str = "generate") -> dict:
         if model_id in chosen_tasks:
             model = {**model, "supported_tasks": chosen_tasks[model_id]}
 
-        if supports_task(model, task):
-            models[model_id] = model
+        if not supports_task(model, task):
+            continue
+
+        if media_types:
+            server = servers.get(model["server"])
+            if not server:
+                continue
+
+            client_class = LLMServerClient.get_client_class(server["type"])
+            if not any(client_class.can_embed_media(model, media_type) for media_type in media_types):
+                continue
+
+        models[model_id] = model
 
     return models
 
 
-def resolve_model(config, model_id: str, task: str = "generate") -> tuple:
+def resolve_model(config, model_id: str, task: str = "generate", media_types: set | None = None) -> tuple:
     """
     Look up a model and its server, by the same rules the form offers them.
 
     :param config:  4CAT config reader (context-aware)
     :param str model_id:  ID of the model to look up
     :param str task:  Task the model must support - `"generate"` or `"embed"`.
+    :param set media_types:  Media types of which the model must be able to embed
+      at least one, e.g. `{"image"}`
     :return tuple:  `(model, server, None)`, or `(None, None, error message)`
     """
-    models = get_available_models(config, task)
+    models = get_available_models(config, task, media_types)
 
     if model_id not in models:
         return None, None, (f"The '{model_id}' model is not available. Ask an admin to enable it, or pick another "
@@ -429,20 +471,22 @@ def resolve_model(config, model_id: str, task: str = "generate") -> tuple:
     return model, server, None
 
 
-def get_model_library(config, task: str = "generate") -> dict:
+def get_model_library(config, task: str = "generate", media_types: set | None = None) -> dict:
     """
     Get the LLM models available for a given task, grouped by server.
 
     :param config:  4CAT config reader (context-aware, so per-user `llm.access`
       is respected)
     :param str task:  Task the model must support - `"generate"` or `"embed"`.
+    :param set media_types:  Media types of which the model must be able to embed
+      at least one, e.g. `{"image"}`
     :return dict:  `{server name: {model ID: model display name}}`, shaped for
       a `UserInput.OPTION_CHOICE` option.
     """
     servers = config.get("llm.servers", {})
 
     models_option = {}
-    for key, value in get_available_models(config, task).items():
+    for key, value in get_available_models(config, task, media_types).items():
         # a model whose server was removed cannot be offered; skipping it keeps
         # the processor's options page working instead of raising a KeyError
         server = servers.get(value["server"])

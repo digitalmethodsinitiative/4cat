@@ -1982,6 +1982,48 @@ def test_an_error_about_every_file_stops_right_away(tmp_path, monkeypatch):
     assert processor.dataset.error == "the server said no"
 
 
+class Settings(dict):
+    """A config reader with two embedding models on each type of server."""
+
+    def __init__(self):
+        models = {}
+        for server in ("ollama", "litellm", "openai-like"):
+            for name, media in (("text", ["text"]), ("media", ["text", "image"])):
+                # the ID is deliberately not one that says which server it is on
+                models[f"{server}-{name}"] = {"name": name, "server": f"my-{server}", "supported_tasks": ["embed"],
+                                              "supported_media_types": media, "local_id": name}
+        super().__init__({
+            "llm.access": True, "llm.available_models": models, "llm.enabled_models": list(models),
+            "llm.servers": {f"my-{server}": {"name": server, "type": server, "url": "http://localhost"}
+                            for server in ("ollama", "litellm", "openai-like")}
+        })
+
+
+def test_only_models_that_can_take_media_are_offered():
+    """LiteLLM can only be sent text; other servers may not know about media."""
+    assert EmbedImages.get_options(config=Settings())["model"]["options"] == {
+        "ollama": {"ollama-media": "media"},
+        "openai-like": {"openai-like-text": "text", "openai-like-media": "media"},
+    }
+
+
+def test_a_model_that_cannot_take_media_is_refused(tmp_path):
+    from common.lib.exceptions import QueryParametersException
+
+    # when the form is sent
+    EmbedImages.validate_query({"model": "ollama-media"}, None, Settings())
+    for model in ("ollama-text", "litellm-media"):
+        with pytest.raises(QueryParametersException):
+            EmbedImages.validate_query({"model": model}, None, Settings())
+
+    # and when the run starts
+    processor = EmbedImages.__new__(EmbedImages)
+    processor.config, processor.log, processor.parameters = Settings(), None, {"model": "ollama-text"}
+    processor.dataset = FakeDataset(tmp_path, name="embeddings")
+    assert processor.resolve_model() is None
+    assert "not available" in processor.dataset.error
+
+
 @pytest.mark.parametrize("model, sent", [("ollama://server/clip", False), ("openai-like://server/qwen", True)])
 def test_the_prompt_is_not_sent_to_a_server_that_has_no_place_for_it(monkeypatch, model, sent):
     from common.lib.user_input import UserInput
@@ -2617,21 +2659,17 @@ def video_processor(**parameters):
 
     processor = EmbedVideos.__new__(EmbedVideos)
     processor.parameters = parameters
+    # normally set when the model is looked up
+    processor.server_type = parameters.get("model", "").split("://")[0]
     return processor
 
 
-@pytest.mark.parametrize("model,single_frame", [
-    ("ollama://localhost:11434/embeddinggemma-2:latest", True),
-    ("openai-like://gpu:8000/Qwen/Qwen3-VL-Embedding-8B", False),
-    ("thirdparty:///text-embedding-3-small", False),
-    ("", False),
-])
+@pytest.mark.parametrize("model,single_frame", [("ollama-media", True), ("openai-like-media", False)])
 def test_single_frame_mode_follows_the_server(model, single_frame):
-    """
-    Keyed on the same model prefix the options' `requires` clauses use, so what
-    the form offered and what the processor does cannot drift apart.
-    """
-    assert video_processor(model=model).single_frame_mode() is single_frame
+    processor = video_processor(model=model)
+    processor.config, processor.log = Settings(), None
+    processor.resolve_model()
+    assert processor.single_frame_mode() is single_frame
 
 
 def test_frame_options_are_offered_only_for_ollama():

@@ -29,6 +29,9 @@ class EmbedMedia(BasicProcessor):
     Tranform media files into embeddings via a multimodal embedding model.
     """
 
+    # type of LLM server that hosts the chosen model, known once a run starts
+    server_type = None
+
     media_label = "media file"
     media_label_plural = "media files"
     model_requirement_note = "not only text"
@@ -67,7 +70,7 @@ class EmbedMedia(BasicProcessor):
         if config is None or not cls.compatibility.is_compatible_with(module, config=config):
             return False
 
-        return bool(get_model_library(config, task="embed"))
+        return bool(get_model_library(config, task="embed", media_types=cls.compatibility.media_types))
 
     @classmethod
     def get_media_options(cls, config=None) -> dict:
@@ -92,17 +95,21 @@ class EmbedMedia(BasicProcessor):
         :param config ConfigManager|None config:  Configuration reader (context-aware)
         :return dict:   Options for this processor
         """
+        models = {}
+        if config:
+            models = get_model_library(config, task="embed", media_types=cls.compatibility.media_types)
+
         options = {
             "model_info": {
                 "type": UserInput.OPTION_INFO,
-                "help": f"The model must accept **{cls.media_label}**, {cls.model_requirement_note}. 4CAT cannot tell "
-                        f"which models do, so every embedding model is listed here; one that cannot read "
+                "help": f"The model must accept **{cls.media_label}**, {cls.model_requirement_note}. Models "
+                        f"known not to are left out, but 4CAT cannot always tell; one that cannot read "
                         f"{cls.media_label} will return an error.",
             },
             "model": {
                 "type": UserInput.OPTION_CHOICE,
                 "help": "Embedding model",
-                "options": get_model_library(config, task="embed") if config else {},
+                "options": models,
                 "default": "",
             },
             "instruction": {
@@ -160,9 +167,10 @@ class EmbedMedia(BasicProcessor):
         :param ConfigManager config:  Configuration reader
         :return dict:  Validated query parameters
         """
+        model_library = get_model_library(config, task="embed", media_types=cls.compatibility.media_types)
         allowed_models = {
             model_id
-            for server_models in get_model_library(config, task="embed").values()
+            for server_models in model_library.values()
             for model_id in server_models
         }
 
@@ -230,10 +238,13 @@ class EmbedMedia(BasicProcessor):
         """
         model_id = self.parameters.get("model")
         #  make sure users can't run models they don't have access to
-        model, server, error = resolve_llm_model(self.config, model_id, task="embed")
+        model, server, error = resolve_llm_model(self.config, model_id, task="embed",
+                                                 media_types=self.compatibility.media_types)
         if error:
             self.dataset.finish_with_error(error)
             return None
+
+        self.server_type = server["type"]
 
         try:
             client = LLMServerClient.get_client(self.config, server, self.log)
