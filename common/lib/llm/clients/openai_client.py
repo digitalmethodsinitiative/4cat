@@ -14,29 +14,31 @@ from common.lib.llm.llm_client import LLMServerClient
 class OpenAICompatibleClient(LLMServerClient):
     type = "openai-like"
 
+    # LM Studio uses /api/v1/models, which includes a display
+    # name, the type of model and whether it can read images.
+    # https://lmstudio.ai/docs/developer/rest
     _models_info_path = "/api/v1/models"
-    _models_info_key = "models"
-    _model_id_key = "key"
-
     # vLLM and any strict OpenAI-compatible server expose the standard
-    # /v1/models, returning {"object": "list", "data": [{"id": ...}]}. The
-    # /api/v1/models shape below is kept as a fallback for servers that only
-    # speak that dialect, so existing connections keep working.
+    # /v1/models, returning {"object": "list", "data": [{"id": ...}]}. 
     _openai_models_path = "/v1/models"
+    # Use _models_info_path first, since it has more information and 
+    # _openai_models_path is a fallback for servers that don't have the extra info.
+
+    _models_info_key = "models"
+    _model_id_key = "key"    
 
     def get_status(self) -> bool | int:
         """
         Check whether the server is reachable.
 
-        Probes the same two model-listing dialects `list_models()` does. Without
-        this a vLLM server reads as down: the base class only knows
-        `_models_info_path`, which vLLM answers with a 404 even while healthy.
+        Tries the same two paths as `list_models()`, since a working server may
+        only have one of them.
 
         :return:  `200` if either path answers, else the last status code seen,
           or `False` if the server could not be reached at all.
         """
         last_status = False
-        for path in (self._openai_models_path, self._models_info_path):
+        for path in (self._models_info_path, self._openai_models_path):
             try:
                 response = self._session.get(
                     f"{self.base_url}{path}", headers=self._headers, timeout=self.timeout)
@@ -51,33 +53,60 @@ class OpenAICompatibleClient(LLMServerClient):
 
     def list_models(self) -> list[dict]:
         """
-        List available models, trying the standard OpenAI path first.
+        List available models
 
-        Tries `/v1/models` and falls back to this class's `_models_info_path`.
-        vLLM often does not prepend 'api/'...
+        Tries the more detailed `/api/v1/models` first, then `/v1/models`.
 
         :return list[dict]:  List of models available, or `[]` on failure.
         """
-        try:
-            response = self._session.get(
-                f"{self.base_url}{self._openai_models_path}",
-                headers=self._headers,
-                timeout=self.timeout,
-            )
-            if response.status_code == 200:
-                models = response.json().get("data", [])
-                if models:
-                    return [{**model, self._model_id_key: model.get("id")} for model in models]
-        except (requests.RequestException, ValueError) as e:
-            if self.log:
-                self.log.debug(
-                    f"{self.__class__.__name__}: {self._openai_models_path} not usable at {self.base_url} ({e}), "
-                    f"falling back to {self._models_info_path}")
+        # where to look, and what the list and the model ID are called there
+        sources = (
+            (self._models_info_path, self._models_info_key, self._model_id_key),
+            (self._openai_models_path, "data", "id"),
+        )
 
-        return super().list_models()
+        problems = []
+        for path, list_key, id_key in sources:
+            try:
+                response = self._session.get(f"{self.base_url}{path}", headers=self._headers, timeout=self.timeout)
+                if response.status_code != 200:
+                    problems.append(f"{path} returned status code {response.status_code}")
+                    continue
+
+                models = response.json().get(list_key)
+            except (requests.RequestException, ValueError) as e:
+                problems.append(f"{path} could not be read ({e})")
+                continue
+
+            if models:
+                # other methods expect the ID under the same name for every model
+                return [{**model, self._model_id_key: model[id_key]} for model in models]
+
+            problems.append(f"{path} listed no models")
+
+        if self.log:
+            self.log.warning(
+                f"{self.__class__.__name__}: failed to list models from {self.base_url}: {'; '.join(problems)}")
+
+        return []
+
+    @classmethod
+    def can_embed_media(cls, model: dict, media_type: str) -> bool:
+        """
+        Check whether a model can embed images, video or audio.
+
+        These servers do not report this for embedding models, so this is always
+        possible. A model that cannot do it returns an error when it is used.
+
+        :param dict model:  A single `llm.available_models` entry.
+        :param str media_type:  `"image"`, `"video"` or `"audio"`.
+        :return bool:  Always True
+        """
+        return True
 
     def embed(self, model_id: str, inputs: list, media: list | None = None, timeout: int = 300,
-              text_as_instruction: bool = False, dimensions: int | None = None) -> list[list[float]]:
+              instruction: str | None = None, dimensions: int | None = None,
+              cut_long_texts: bool = False) -> list[list[float]]:
         """
         Embed via the server's OpenAI-compatible `/v1/embeddings` endpoint.
 
@@ -104,9 +133,12 @@ class OpenAICompatibleClient(LLMServerClient):
         :param list media:  Optional media descriptors, one per input - see
           `LLMServerClient.embed`.
         :param int timeout:  Request timeout in seconds.
-        :param bool text_as_instruction:  With media, send `inputs[i]` as a
-          system message that steers the embedding (e.g. Qwen3-VL-Embedding's
-          instruction), rather than as text embedded along with the media.
+        :param str instruction:  Sent as a system message with each item, as e.g.
+          Qwen3-VL-Embedding expects. Only supported with media, since the
+          request for text has no place for it.
+        :param bool cut_long_texts:  Embed only the beginning of a text that is
+          too long for the model, instead of raising an exception. Works with
+          vLLM; other servers may ignore or refuse it. Not used for media.
         :returns list[list[float]]:  One vector per input, in input order.
         :raises LLMServerException:  On transport failure, an error response, or
           a vector count that does not match the input count.
@@ -119,10 +151,18 @@ class OpenAICompatibleClient(LLMServerClient):
                 f"Got {len(media)} media items for {len(inputs)} inputs; each input needs exactly one media entry "
                 f"(use an empty string as the text if there is none)")
 
+        if instruction and not media:
+            raise LLMServerException(
+                "A separate prompt or instruction is only supported when embedding media. For text, add it to the "
+                "text itself, in the format the model expects.")
+
         if not media:
             payload = {"model": model_id, "input": list(inputs)}
             if dimensions:
                 payload["dimensions"] = dimensions
+            if cut_long_texts:
+                # -1 is as much as the model can read; 'right' leaves out the end
+                payload.update({"truncate_prompt_tokens": -1, "truncation_side": "right"})
             return self._post_embeddings(payload, timeout, len(inputs))
 
         vectors = []
@@ -132,10 +172,10 @@ class OpenAICompatibleClient(LLMServerClient):
             # Ollama, this API fuses a whole content array into a single vector
             user_content = [self._media_content_part(part) for part in self.as_descriptors(item_media)]
 
-            # an instruction is like a system prompt, other text should be part of the embedded content
-            if text and text_as_instruction:
-                messages.append({"role": "system", "content": [{"type": "text", "text": text}]})
-            elif text:
+            if instruction:
+                messages.append({"role": "system", "content": [{"type": "text", "text": instruction}]})
+
+            if text:
                 user_content.append({"type": "text", "text": text})
 
             messages.append({"role": "user", "content": user_content})
@@ -172,43 +212,6 @@ class OpenAICompatibleClient(LLMServerClient):
         key = {"video": "video_url", "audio": "audio_url"}.get(media_type, "image_url")
         return {"type": key, key: {"url": url}}
 
-    def _post_embeddings(self, payload: dict, timeout: int, expected: int) -> list[list[float]]:
-        """
-        POST one embeddings request and get the vectors from the response.
-
-        :param dict payload:  Request body.
-        :param int timeout:  Request timeout in seconds.
-        :param int expected:  How many vectors the response must contain.
-        :return list[list[float]]:  Vectors, ordered by the response `index`
-          field - the API does not promise to return them in input order.
-        """
-        url = f"{self.base_url}/v1/embeddings"
-        try:
-            response = self._session.post(url, headers=self._headers, json=payload, timeout=timeout)
-        except requests.RequestException as e:
-            raise LLMServerException(f"Could not reach {url}: {e}")
-
-        if response.status_code == 404:
-            raise LLMServerException(
-                f"{url} does not exist on this server.")
-
-        if response.status_code != 200:
-            raise LLMServerException(
-                f"Server returned status {response.status_code} while embedding with model "
-                f"'{payload.get('model')}': {response.text[:500]}")
-
-        try:
-            data = response.json().get("data", [])
-        except ValueError as e:
-            raise LLMServerException(f"Server returned invalid JSON while embedding: {e}")
-
-        if len(data) != expected:
-            raise LLMServerException(
-                f"Server returned {len(data)} embeddings for {expected} input(s); cannot map vectors back to items")
-
-        ordered = sorted(data, key=lambda row: row.get("index", 0))
-        return [row["embedding"] for row in ordered]
-
     def parse_supported_media_types(self, meta: dict) -> list[str]:
         """
         Derive the media types a model supports from its LiteLLM metadata.
@@ -228,6 +231,25 @@ class OpenAICompatibleClient(LLMServerClient):
         # no way to tell if model supports embeddings input as far as I can see...
 
         return list(media_types)
+
+    def parse_supported_tasks(self, meta: dict) -> list[str]:
+        """
+        Derive the tasks a model supports from its type, if the server has one.
+
+        LM Studio reports a type for each model; vLLM does not. Other servers may
+        use the same field for something else, so only LM Studio's values count.
+
+        :param dict meta:  Model metadata, or `None`.
+        :returns list[str]:  Supported tasks - `"generate"`, `"embed"`, or an
+          empty list if the model can do neither.
+        """
+        lm_studio_types = {"llm": ["generate"], "embedding": ["embed"], "decision": []}
+        model_type = (meta or {}).get("type")
+
+        if model_type in lm_studio_types:
+            return lm_studio_types[model_type]
+
+        return super().parse_supported_tasks(meta)
 
     def format_display_name(self, meta: dict) -> str:
         """

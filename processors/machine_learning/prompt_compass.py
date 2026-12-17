@@ -13,7 +13,7 @@ from common.lib.exceptions import (
     QueryNeedsExplicitConfirmationException,
 )
 
-from common.lib.llm.llm_client import supports_task
+from common.lib.llm.llm_client import get_available_models, resolve_model
 from processors.machine_learning.llm_prompter import LLMPrompter
 
 class PromptCompassRunner(ProcessorPreset):
@@ -85,33 +85,26 @@ class PromptCompassRunner(ProcessorPreset):
         :return:
         """
         prompt_library = cls.get_prompt_library(config)
-        available_models = config.get("llm.available_models", {})
-        enabled_model_ids = config.get("llm.enabled_models", [])
-        if not config.get("llm.access"):
-            enabled_model_ids = [_ for _ in enabled_model_ids if _.startswith("thirdparty")]
-
-        # generative models only
-        enabled_models = {k: v for k, v in available_models.items()
-                          if k in enabled_model_ids and supports_task(v, "generate")}
+        model_library = LLMPrompter.get_model_library(config)
+        model_ids = list(chain(*model_library.values()))
 
         options = {
             "model": {
                 "type": UserInput.OPTION_CHOICE,
                 "help": "Model to use",
                 "tooltip": "Third-party models require an API key to run.",
-                "options": LLMPrompter.get_model_library(config),
+                "options": model_library,
                 # prefer a locally hosted model, so the default does not cost money
-                "default": sorted(list(enabled_models.keys()), key=lambda k: not k.startswith("thirdparty"))[-1] if enabled_models else ""
+                "default": sorted(model_ids, key=lambda k: not k.startswith("thirdparty"))[-1] if model_ids else ""
             },
         }
 
-        for model, metadata in enabled_models.items():
+        for model_id, metadata in get_available_models(config).items():
             if metadata.get("model_card"):
-                model_key = metadata["server"] + "/" + model
-                options[f"{model_key}-info"] = {
+                options[f"{model_id}-info"] = {
                     "type": UserInput.OPTION_INFO,
-                    "help": f"Read the [model card]({metadata['model_card']}) for {model}.",
-                    "requires": f"model=={model_key}"
+                    "help": f"Read the [model card]({metadata['model_card']}) for {metadata['name']}.",
+                    "requires": f"model=={model_id}"
                 }
 
         options.update({
@@ -205,23 +198,25 @@ class PromptCompassRunner(ProcessorPreset):
             task = prompt_library[int(self.parameters.get("task").split("-")[1]) - 1]
             short_name = task.get("label", task["name"])
             label = short_name.lower().replace(" ", "_")
-            model_name = self.parameters['model'].split("/")[1]
-            label = f"{label}:{model_name}"
         except (TypeError, IndexError):
             pass
+
+        # add the model, so that results of different models can be told apart
+        model, _, _ = resolve_model(self.config, self.parameters.get("model"))
+        if label and model:
+            label = f"{label}:{model['local_id']}"
 
         if short_name:
             self.dataset.update_label(f"PromptCompass ({short_name})")
 
-        if self.parameters.get("model") not in self.config.get("llm.enabled_models", []):
-            return self.dataset.finish_with_error(
-                f"Model {self.parameters['model']} is not available, halting processor.")
-
+        # the LLM Prompter checks if the model is available
         pipeline = [
             {
                 "type": "llm-prompter",
                 "parameters": {
                     "model": self.parameters.get("model"),
+                    # removed from the saved parameters when the LLM Prompter starts
+                    "api_key": self.parameters.get("api_key") or "",
                     "prompt": self.parameters[self.parameters["task"]],
                     "structured_output": False,
                     "temperature": self.parameters["temperature"],

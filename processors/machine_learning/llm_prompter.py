@@ -329,10 +329,10 @@ class LLMPrompter(BasicProcessor):
 
         :param module: Module to determine compatibility with
         """
-        # need at least one models
-        if config and not config.get("llm.enabled_models", False):
+        # need at least one model that this user can send prompts to
+        if config and not cls.get_model_library(config):
             return False
-        
+
         # Text-based datasets
         if module.get_extension() in ["csv", "ndjson"]:
             return True

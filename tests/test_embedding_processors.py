@@ -11,10 +11,14 @@ Tests for the media-embedding processors:
 These import the processor classes directly and never touch a server.
 """
 import inspect
+import json
+import shutil
 from pathlib import Path
 
 import pytest
 
+from common.lib.exceptions import (LLMInputTooLongException, LLMRequestRefusedException, LLMServerException,
+                                   LLMServerUnavailableException)
 from processors.machine_learning.embed_images import EmbedImages
 from processors.machine_learning.embed_media import EmbedMedia
 from processors.machine_learning.embed_videos import EmbedVideos
@@ -1856,23 +1860,23 @@ def test_3d_plot_says_so_when_no_media_can_be_linked(tmp_path):
 # failed files: a long run should survive the odd bad file, and keep its work
 
 class ScriptedClient:
-    """Embeds or fails each file in turn, following a script of True/False."""
+    """
+    Answers each file or text in turn, following a script: `True` embeds it, an
+    exception class raises that exception.
+    """
 
-    def __init__(self, script, attempts=3):
-        self.script, self.attempts = list(script), attempts
-        self.file, self.tries = 0, 0
+    def __init__(self, script):
+        self.script, self.requests = list(script), 0
 
-    def embed(self, model_id, inputs, media=None, text_as_instruction=False, dimensions=None):
-        from common.lib.exceptions import LLMServerException
-        succeeds = self.script[self.file]
-        if succeeds:
-            self.file, self.tries = self.file + 1, 0
-            return [[0.1, 0.2]]
-
-        self.tries += 1
-        if self.tries == self.attempts:
-            self.file, self.tries = self.file + 1, 0
-        raise LLMServerException("Server returned status 400: Failed to apply Qwen3VLProcessor")
+    def embed(self, model_id, inputs, media=None, instruction=None, dimensions=None):
+        self.requests += 1
+        answer = self.script[0] if self.script else True
+        # a server problem is still there when the same file is tried again
+        if answer is True or answer.__name__ != "LLMServerUnavailableException" or self.requests % 3 == 0:
+            self.script = self.script[1:]
+        if answer is not True:
+            raise answer("the server said no")
+        return [[0.1, 0.2]]
 
 
 def run_media_embedder(tmp_path, monkeypatch, script):
@@ -1914,41 +1918,299 @@ def run_media_embedder(tmp_path, monkeypatch, script):
     processor.dataset.path, processor.dataset.warning = tmp_path / "embeddings.ndjson", None
     processor.source_dataset, processor.source_file, processor.interrupted = Archive(), None, False
     processor.parameters = {"model": "m", "instruction": "", "amount": 0, "max_size": 64}
-    processor.resolve_model = lambda: ({"local_id": "m"}, ScriptedClient(script))
+    processor.client = ScriptedClient(script)
+    processor.resolve_model = lambda: ({"local_id": "m"}, processor.client)
     processor.save_annotations = lambda *args, **kwargs: None
     processor.process()
     return processor
 
 
-def test_scattered_failures_do_not_stop_a_run(tmp_path, monkeypatch):
-    """More failures in total than the limit, but never many in a row."""
-    script = ([True, True, False] * 15)[:45]
-    processor = run_media_embedder(tmp_path, monkeypatch, script)
+def read_rows(processor):
+    with processor.dataset.path.open(encoding="utf-8") as infile:
+        return [json.loads(line) for line in infile]
 
-    assert processor.dataset.error is None
-    assert processor.dataset.num_rows == 30
+
+def test_files_that_are_too_long_do_not_stop_a_run(tmp_path, monkeypatch):
+    """Also not when there are many in a row."""
+    processor = run_media_embedder(tmp_path, monkeypatch, [True] + [LLMInputTooLongException] * 15 + [True])
+    rows = read_rows(processor)
+
+    assert len(rows) == processor.dataset.num_rows == 17
     assert "15 images could not be embedded" in processor.dataset.warning
+    assert "Stopped" not in processor.dataset.warning
+    # which ones, and why, is in the results and in the log
+    assert [bool(row["embedding"]) for row in rows] == [True] + [False] * 15 + [True]
+    assert [row["embedding_error"] for row in rows] == [""] + ["the server said no"] * 15 + [""]
+    assert len([line for line in processor.dataset.logs if "Could not embed img" in line]) == 15
+
+
+@pytest.mark.parametrize("refused, stops", [(9, False), (10, True)])
+def test_many_refused_files_in_a_row_stop_the_run(tmp_path, monkeypatch, refused, stops):
+    processor = run_media_embedder(tmp_path, monkeypatch, [True] + [LLMRequestRefusedException] * refused + [True])
+    assert processor.dataset.num_rows == len(read_rows(processor)) == 11
+    assert ("10 images in a row were refused" in processor.dataset.warning) is stops
+
+
+def test_a_refused_file_is_sent_once(tmp_path, monkeypatch):
+    processor = run_media_embedder(tmp_path, monkeypatch, [True, LLMRequestRefusedException, True])
+    assert processor.client.requests == 3
+
+
+def test_a_model_that_refuses_everything_stops_the_run(tmp_path, monkeypatch):
+    processor = run_media_embedder(tmp_path, monkeypatch, [LLMRequestRefusedException] * 30)
+    assert processor.client.requests == 10
+    assert "problem with the model or the server. the server said no" in processor.dataset.error
+
+
+def test_few_failures_still_give_the_reason(tmp_path, monkeypatch):
+    processor = run_media_embedder(tmp_path, monkeypatch, [LLMRequestRefusedException] * 5)
+    assert processor.dataset.error == "No images could be embedded. the server said no"
+
+
+def test_a_server_that_goes_down_stops_the_run_but_keeps_the_work(tmp_path, monkeypatch):
+    processor = run_media_embedder(tmp_path, monkeypatch, [True] * 3 + [LLMServerUnavailableException] * 30)
+
+    # three files in a row, each tried three times
+    assert processor.client.requests == 3 + 9
+    assert processor.dataset.num_rows == len(read_rows(processor)) == 6
+    assert "The server did not work for 3 images in a row" in processor.dataset.warning
+
+
+def test_an_error_about_every_file_stops_right_away(tmp_path, monkeypatch):
+    """E.g. a wrong API key, or a server that does not take images at all."""
+    processor = run_media_embedder(tmp_path, monkeypatch, [LLMServerException] * 30)
+    assert processor.client.requests == 1
+    assert processor.dataset.error == "the server said no"
+
+
+class Settings(dict):
+    """A config reader with two embedding models on each type of server."""
+
+    def __init__(self):
+        models = {}
+        for server in ("ollama", "litellm", "openai-like"):
+            for name, media in (("text", ["text"]), ("media", ["text", "image"])):
+                # the ID is deliberately not one that says which server it is on
+                models[f"{server}-{name}"] = {"name": name, "server": f"my-{server}", "supported_tasks": ["embed"],
+                                              "supported_media_types": media, "local_id": name}
+        super().__init__({
+            "llm.access": True, "llm.available_models": models, "llm.enabled_models": list(models),
+            "llm.servers": {f"my-{server}": {"name": server, "type": server, "url": "http://localhost"}
+                            for server in ("ollama", "litellm", "openai-like")}
+        })
+
+
+def test_only_models_that_can_take_media_are_offered():
+    """LiteLLM can only be sent text; other servers may not know about media."""
+    assert EmbedImages.get_options(config=Settings())["model"]["options"] == {
+        "ollama": {"ollama-media": "media"},
+        "openai-like": {"openai-like-text": "text", "openai-like-media": "media"},
+    }
+
+
+def test_a_model_that_cannot_take_media_is_refused(tmp_path):
+    from common.lib.exceptions import QueryParametersException
+
+    # when the form is sent
+    EmbedImages.validate_query({"model": "ollama-media"}, None, Settings())
+    for model in ("ollama-text", "litellm-media"):
+        with pytest.raises(QueryParametersException):
+            EmbedImages.validate_query({"model": model}, None, Settings())
+
+    # and when the run starts
+    processor = EmbedImages.__new__(EmbedImages)
+    processor.config, processor.log, processor.parameters = Settings(), None, {"model": "ollama-text"}
+    processor.dataset = FakeDataset(tmp_path, name="embeddings")
+    assert processor.resolve_model() is None
+    assert "not available" in processor.dataset.error
+
+
+@pytest.mark.parametrize("model, sent", [("ollama://server/clip", False), ("openai-like://server/qwen", True)])
+def test_the_prompt_is_not_sent_to_a_server_that_has_no_place_for_it(monkeypatch, model, sent):
+    from common.lib.user_input import UserInput
+    from processors.machine_learning import embed_media
+
+    monkeypatch.setattr(embed_media, "get_model_library", lambda config, **kwargs: {"Server": {model: "Model"}})
+    options = {key: option for key, option in EmbedImages.get_options(config={"any": "setting"}).items()
+               if key in ("model", "instruction")}
+    parsed = UserInput.parse_all(options, {"option-model": model, "option-instruction": "look at the colours"})
+    assert bool(parsed.get("instruction")) is sent
+
+
+class PickyClient:
+    """Refuses a request if one of its texts is too long, like a real server."""
+
+    can_cut = True
+
+    def __init__(self):
+        self.requests = 0
+
+    def embed(self, model_id, inputs, media=None, instruction=None, dimensions=None, cut_long_texts=False):
+        self.requests += 1
+        if "gone" in inputs:
+            raise LLMServerUnavailableException("could not reach the server")
+        if "odd" in inputs:
+            raise LLMRequestRefusedException("something else is wrong")
+        if cut_long_texts and self.can_cut:
+            inputs = [text[:10] for text in inputs]
+        if any(len(text) > 10 for text in inputs):
+            raise LLMInputTooLongException("text is too long")
+        return [[float(len(text)), 1.0] for text in inputs]
+
+
+def run_text_embedder(tmp_path, monkeypatch, texts, batch_size=50, **parameters):
+    from processors.machine_learning import embed_text
+
+    class Posts:
+        num_rows = len(texts)
+
+        def iterate_items(self, processor=None, **kwargs):
+            return iter([{"id": index, **(text if isinstance(text, dict) else {"body": text})}
+                         for index, text in enumerate(texts)])
+
+    class Output(FakeDataset):
+        def finish_with_warning(self, rows, warning):
+            self.num_rows, self.warning = rows, warning
+
+    client = PickyClient()
+    monkeypatch.setattr(embed_text, "resolve_model", lambda *args, **kwargs: ({"local_id": "m"}, {"_id": "s"}, None))
+    monkeypatch.setattr(embed_text.LLMServerClient, "get_client", lambda *args: client)
+
+    processor = embed_text.GenerateTextEmbeddings.__new__(embed_text.GenerateTextEmbeddings)
+    processor.dataset, processor.source_dataset = Output(tmp_path, name="embeddings"), Posts()
+    processor.config, processor.log, processor.interrupted = None, None, False
+    processor.parameters = {"model": "m", "columns": ["body"], "amount": 0, "batch_size": batch_size,
+                            "save_annotations": True, **parameters}
+    processor.annotated = []
+    processor.save_annotations = lambda annotations, **kwargs: processor.annotated.extend(annotations)
+    processor.client = client
+    processor.process()
+    return processor
+
+
+def test_one_refused_text_does_not_cost_the_others(tmp_path, monkeypatch):
+    texts = ["short"] * 120
+    texts[70] = "much too long for this model"
+    processor = run_text_embedder(tmp_path, monkeypatch, texts)
+    rows = read_rows(processor)
+
+    assert [row["id"] for row in rows] == list(range(120))
+    assert [row["id"] for row in rows if not row["embedding"]] == [70]
+    assert rows[70]["embedding_error"] == "text is too long"
+    assert processor.dataset.num_rows == 120
+    assert "embeddings for 119 items. 1 item(s) could not be embedded; see the dataset log" in processor.dataset.warning
+    assert any("item 70: text is too long" in line for line in processor.dataset.logs)
+    assert 70 not in [annotation["item_id"] for annotation in processor.annotated]
+    # only the batch with the refused text is sent again, one by one
+    assert processor.client.requests == 3 + 50
+
+
+def test_empty_values_are_not_embedded(tmp_path, monkeypatch):
+    """Some data sources use a null for e.g. a post without a title."""
+    texts = [{"title": None, "body": "text"}, {"title": "", "body": "text"}, {"title": None, "body": None},
+             {"title": 0, "body": "text"}, {"body": "text"}]
+    processor = run_text_embedder(tmp_path, monkeypatch, texts, columns=["title", "body"])
+
+    # a zero is a value, so that does count
+    assert [(row["id"], row["text"]) for row in read_rows(processor)] == [
+        (0, "text"), (1, "text"), (3, "0\ntext"), (4, "text")]
+
+
+def test_long_texts_do_not_stop_the_run(tmp_path, monkeypatch):
+    processor = run_text_embedder(tmp_path, monkeypatch, ["much too long for this model"] * 40 + ["short"] * 50)
+    assert "40 item(s) could not be embedded" in processor.dataset.warning
     assert "Stopped" not in processor.dataset.warning
 
 
-def test_failures_in_a_row_stop_but_keep_what_was_embedded(tmp_path, monkeypatch):
-    """A server that goes down fails every file; the work before that is kept."""
-    script = [True] * 5 + [False] + [True] + [False] * 12
-    processor = run_media_embedder(tmp_path, monkeypatch, script)
+def test_the_beginning_of_long_texts_can_be_embedded(tmp_path, monkeypatch):
+    """They do get an embedding, but it is still clear which ones were cut."""
+    texts = ["short"] * 20 + ["much too long for this model"] * 2 + ["short"] * 20
+    processor = run_text_embedder(tmp_path, monkeypatch, texts, long_texts="cut")
+    rows = read_rows(processor)
 
-    # finished with a warning, not an error, and with the vectors it made
-    assert processor.dataset.error is None
-    assert processor.dataset.num_rows == 6
-    assert "Stopped after 10 images in a row" in processor.dataset.warning
-    assert "11 images could not be embedded in total" in processor.dataset.warning
-    with processor.dataset.path.open(encoding="utf-8") as infile:
-        assert len(infile.readlines()) == 6
+    assert all(row["embedding"] for row in rows)
+    assert [row["id"] for row in rows if row["embedding_error"]] == [20, 21]
+    assert "only the beginning" in rows[20]["embedding_error"]
+    assert rows[20]["text"] == "much too long for this model"
+    assert "embeddings for 42 items. 2 item(s) were too long" in processor.dataset.warning
+    assert "could not be embedded" not in processor.dataset.warning
+    assert any("Item 20: The text is too long" in line for line in processor.dataset.logs)
+    assert len(processor.annotated) == 42
 
 
-def test_failing_from_the_start_is_still_an_error(tmp_path, monkeypatch):
-    processor = run_media_embedder(tmp_path, monkeypatch, [False] * 12)
-    assert "Stopped after 10 images in a row" in processor.dataset.error
-    assert processor.dataset.num_rows == 0
+def test_a_server_that_cannot_cut_texts_still_leaves_them_out(tmp_path, monkeypatch):
+    monkeypatch.setattr(PickyClient, "can_cut", False)
+    processor = run_text_embedder(tmp_path, monkeypatch, ["short", "much too long for this model"], long_texts="cut")
+    assert [bool(row["embedding"]) for row in read_rows(processor)] == [True, False]
+    assert "1 item(s) could not be embedded" in processor.dataset.warning
+
+
+def test_the_reason_is_given_if_all_texts_are_too_long(tmp_path, monkeypatch):
+    processor = run_text_embedder(tmp_path, monkeypatch, ["much too long for this model"] * 40)
+    assert processor.dataset.error == "text is too long"
+
+
+@pytest.mark.parametrize("refused, stops", [(9, False), (10, True)])
+def test_texts_refused_for_another_reason_stop_the_run(tmp_path, monkeypatch, refused, stops):
+    """E.g. because the model crashed. Ollama also calls that a bad request."""
+    texts = ["short"] * 50 + ["odd"] * refused + ["short"] * 20
+    processor = run_text_embedder(tmp_path, monkeypatch, texts)
+
+    # everything up to then is kept, including the last refused text
+    assert processor.dataset.num_rows == len(read_rows(processor)) == (60 if stops else 79)
+    assert ("10 items in a row were refused" in processor.dataset.warning) is stops
+    assert ("something else is wrong" in processor.dataset.warning) is stops
+
+
+def test_a_model_that_refuses_all_texts_stops_the_run(tmp_path, monkeypatch):
+    processor = run_text_embedder(tmp_path, monkeypatch, ["odd"] * 500)
+    assert "10 items in a row were refused" in processor.dataset.error
+    assert processor.client.requests == 1 + 10
+
+
+def test_a_server_that_goes_down_keeps_the_texts_already_embedded(tmp_path, monkeypatch):
+    processor = run_text_embedder(tmp_path, monkeypatch, ["short"] * 60 + ["gone"] * 60)
+    assert processor.dataset.num_rows == len(read_rows(processor)) == 50
+    assert "Stopped before all items were embedded: could not reach the server" in processor.dataset.warning
+
+
+def test_rows_are_counted_when_they_are_written(tmp_path, monkeypatch):
+    """The server goes down in the middle of a batch that also has a refused text."""
+    texts = ["short"] * 50 + ["much too long for this model"] + ["short"] * 48 + ["gone"]
+    processor = run_text_embedder(tmp_path, monkeypatch, texts)
+    assert processor.dataset.num_rows == len(read_rows(processor)) == 50
+
+
+@pytest.mark.parametrize("status, exception", [
+    (400, LLMRequestRefusedException), (413, LLMRequestRefusedException),
+    (500, LLMServerUnavailableException), (429, LLMServerUnavailableException),
+    (401, LLMServerException), (404, LLMServerException), (501, LLMServerException),
+])
+def test_status_codes_tell_what_kind_of_problem_it_is(status, exception):
+    from common.lib.llm.llm_client import get_request_error
+    assert type(get_request_error(status, "message")) is exception
+
+
+@pytest.mark.parametrize("status, message", [
+    (400, 'Ollama server returned status 400: {"error":"the input length exceeds the context length"}'),
+    (413, 'Ollama server returned status 413: {"error":"the input length exceeds the context length"}'),
+    (400, "This model's maximum context length is 8192 tokens. However, your prompt contains 9000 tokens."),
+])
+def test_texts_that_are_too_long_are_recognised(status, message):
+    from common.lib.llm.llm_client import get_request_error
+    assert type(get_request_error(status, message)) is LLMInputTooLongException
+
+
+def test_rows_without_an_embedding_are_left_out_of_the_analysis():
+    from types import SimpleNamespace
+    from common.lib.embeddings import read_embedding_matrix
+
+    rows = [{"embedding": [1.0, 2.0]}, {"embedding": [], "embedding_error": "too long"}, {"embedding": [3.0, 4.0]}]
+    dataset = SimpleNamespace(iterate_items=lambda *args, **kwargs: (SimpleNamespace(original=row) for row in rows))
+    matrix, positions, _ = read_embedding_matrix(dataset, limit=10)
+
+    assert matrix.tolist() == [[1.0, 2.0], [3.0, 4.0]]
+    assert positions == [0, 2]
 
 
 # --------------------------------------------------------------------------- #
@@ -2260,13 +2522,13 @@ def test_normalising_happens_in_place():
 
 
 class CappedConfig:
-    """A config reader with only the embeddings ceiling set."""
+    """A config reader with only one of the limits for embeddings set."""
 
-    def __init__(self, maximum):
-        self.maximum = maximum
+    def __init__(self, maximum, setting="embeddings.max_to_analyse"):
+        self.maximum, self.setting = maximum, setting
 
     def get(self, name, default=None):
-        return self.maximum if name == "embeddings.max_embeddings" else default
+        return self.maximum if name == self.setting else default
 
 
 def test_the_matrix_is_no_bigger_than_the_rows_it_holds():
@@ -2311,28 +2573,61 @@ def test_vectors_read_across_several_batches_keep_their_order(monkeypatch):
 
 
 def test_the_admin_setting_caps_how_many_embeddings_are_read():
-    from common.lib.embeddings import items_to_read
+    from common.lib.embeddings import MAX_TO_ANALYSE, items_to_read
 
     # '0' means every item, but never more than the server allows
-    assert items_to_read({"amount": 0}, CappedConfig(50), 1000) == 50
+    assert items_to_read({"amount": 0}, CappedConfig(50), MAX_TO_ANALYSE, 1000) == 50
     # what the user asked for, when that is less
-    assert items_to_read({"amount": 10}, CappedConfig(50), 1000) == 10
+    assert items_to_read({"amount": 10}, CappedConfig(50), MAX_TO_ANALYSE, 1000) == 10
     # never more than the dataset holds
-    assert items_to_read({"amount": 0}, CappedConfig(50), 20) == 20
+    assert items_to_read({"amount": 0}, CappedConfig(50), MAX_TO_ANALYSE, 20) == 20
     # no ceiling set
-    assert items_to_read({"amount": 0}, CappedConfig(0), 1000) == 1000
-    assert items_to_read({"amount": 0}, None, 1000) == 1000
+    assert items_to_read({"amount": 0}, CappedConfig(0), MAX_TO_ANALYSE, 1000) == 1000
+    assert items_to_read({"amount": 0}, None, MAX_TO_ANALYSE, 1000) == 1000
 
 
 def test_the_amount_option_carries_the_admin_ceiling():
-    from common.lib.embeddings import amount_option
+    from common.lib.embeddings import MAX_TO_ANALYSE, amount_option
 
-    option = amount_option(CappedConfig(2500), "Slows down on large datasets.")
+    option = amount_option(CappedConfig(2500), MAX_TO_ANALYSE, "Slows down on large datasets.")
     assert option["default"] == 0 and option["max"] == 2500
     assert "2,500" in option["tooltip"]
 
     # without a ceiling the option has no maximum at all
-    assert "max" not in amount_option(CappedConfig(0), "Slows down on large datasets.")
+    assert "max" not in amount_option(CappedConfig(0), MAX_TO_ANALYSE, "Slows down on large datasets.")
+
+
+def test_texts_media_and_analysis_each_have_their_own_limit(monkeypatch):
+    from common.lib.config_definition import config_definition
+    from processors.machine_learning import embed_media, embed_text
+    from processors.machine_learning.cluster_embeddings import ClusterEmbeddings
+    from processors.machine_learning.embedding_similarity import EmbeddingSimilarity
+    from processors.machine_learning.reduce_embeddings import ReduceEmbeddings
+    from processors.visualisation.embedding_streams import EmbeddingStreams
+
+    for module in (embed_media, embed_text):
+        monkeypatch.setattr(module, "get_model_library", lambda *args, **kwargs: {})
+
+    limited_by = {
+        "embeddings.max_texts_to_embed": [embed_text.GenerateTextEmbeddings],
+        "embeddings.max_media_to_embed": [EmbedImages, EmbedVideos],
+        "embeddings.max_to_analyse": [ClusterEmbeddings, ReduceEmbeddings, EmbeddingSimilarity, EmbeddingStreams],
+    }
+    for setting in limited_by:
+        assert setting in config_definition
+        limited = [processor for processors in limited_by.values() for processor in processors
+                   if processor.get_options(config=CappedConfig(50, setting))["amount"].get("max") == 50]
+        assert limited == limited_by[setting]
+
+
+def test_the_limit_also_holds_when_texts_are_embedded(tmp_path, monkeypatch):
+    """The limit may have been lowered while the processor was waiting to run."""
+    from processors.machine_learning import embed_text
+
+    monkeypatch.setattr(embed_text, "items_to_read", lambda parameters, config, setting, available: (
+        3 if setting == "embeddings.max_texts_to_embed" else available))
+    processor = run_text_embedder(tmp_path, monkeypatch, ["short"] * 20)
+    assert len(read_rows(processor)) == 3
 
 
 def test_clustering_writes_records_back_unchanged_but_for_the_cluster(tmp_path):
@@ -2410,21 +2705,17 @@ def video_processor(**parameters):
 
     processor = EmbedVideos.__new__(EmbedVideos)
     processor.parameters = parameters
+    # normally set when the model is looked up
+    processor.server_type = parameters.get("model", "").split("://")[0]
     return processor
 
 
-@pytest.mark.parametrize("model,single_frame", [
-    ("ollama://localhost:11434/embeddinggemma-2:latest", True),
-    ("openai-like://gpu:8000/Qwen/Qwen3-VL-Embedding-8B", False),
-    ("thirdparty:///text-embedding-3-small", False),
-    ("", False),
-])
+@pytest.mark.parametrize("model,single_frame", [("ollama-media", True), ("openai-like-media", False)])
 def test_single_frame_mode_follows_the_server(model, single_frame):
-    """
-    Keyed on the same model prefix the options' `requires` clauses use, so what
-    the form offered and what the processor does cannot drift apart.
-    """
-    assert video_processor(model=model).single_frame_mode() is single_frame
+    processor = video_processor(model=model)
+    processor.config, processor.log = Settings(), None
+    processor.resolve_model()
+    assert processor.single_frame_mode() is single_frame
 
 
 def test_frame_options_are_offered_only_for_ollama():
@@ -2461,7 +2752,18 @@ def test_accepts_audio_defaults_differ_per_server(parameters, wanted):
     assert video_processor(**parameters).accepts_audio() is wanted
 
 
-def container_processor(tmp_path, **parameters):
+def write_wav(path, frames):
+    """Write a WAV file with a number of audio samples, or an empty one for 0."""
+    import wave
+
+    with wave.open(str(path), "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(16000)
+        audio.writeframes(b"\x00\x00" * frames)
+
+
+def container_processor(tmp_path, sound_frames=100, **parameters):
     """A video processor wired up to a fake ffmpeg that writes a stub file."""
     from types import SimpleNamespace
 
@@ -2472,7 +2774,10 @@ def container_processor(tmp_path, **parameters):
 
     def fake_run(command, cleanup_paths=()):
         processor.commands.append(command)
-        Path(command[-1]).write_bytes(b"stub")
+        if command[-1].endswith(".wav"):
+            write_wav(command[-1], frames=sound_frames)
+        else:
+            Path(command[-1]).write_bytes(b"stub")
         return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
 
     processor.run_interruptable_process = fake_run
@@ -2506,13 +2811,76 @@ def test_container_path_sends_the_soundtrack_as_its_own_part(tmp_path):
     assert [part["type"] for part in payload] == ["video", "audio"]
     assert payload[1]["mime"] == "audio/wav"
     assert original_size == len(b"source video")
-    assert sent_size == 2 * len(b"stub")  # the clip and the audio both counted
+    assert sent_size == len(b"stub") + 244  # the clip and the audio both counted
 
     # the video itself is still muxed silent, and the audio is a second pass
     video_command, audio_command = processor.commands
     assert "-an" in video_command
     assert audio_command[audio_command.index("-t") + 1] == "12"
     assert "16000" in audio_command
+
+
+def test_empty_audio_is_not_sent_with_a_video(tmp_path):
+    """ffmpeg also writes a file when there is no audio, and a server can fail on that."""
+    source = tmp_path / "clip.mp4"
+    source.write_bytes(b"source video")
+
+    processor = container_processor(tmp_path, sound_frames=0, container_audio=True)
+    payload, _, _ = processor.prepare_container(source, tmp_path / "compressed.mp4")
+    assert [part["type"] for part in payload] == ["video"]
+
+
+def test_an_audio_file_without_sound_is_reported(tmp_path):
+    from processors.machine_learning.embed_audio import EmbedAudio
+
+    source = tmp_path / "recording.mp3"
+    source.write_bytes(b"source audio")
+
+    fake = container_processor(tmp_path, sound_frames=0)
+    processor = EmbedAudio.__new__(EmbedAudio)
+    processor.parameters, processor.ffmpeg = {}, "ffmpeg"
+    processor.run_interruptable_process = fake.run_interruptable_process
+    processor.probe_duration = lambda path: 10.0
+    with pytest.raises(RuntimeError, match="no audio"):
+        processor.prepare_media(source, tmp_path / "trimmed.wav")
+
+
+@pytest.mark.parametrize("duration, percentage, start", [
+    (60, 0, 0), (60, 50, 30), (60, 100, 59),
+    # shorter than a second, or a length that could not be read
+    (0.5, 100, 0), (0, 50, 0),
+])
+def test_the_start_is_never_at_the_very_end(duration, percentage, start):
+    processor = video_processor()
+    processor.probe_duration = lambda path: duration
+    assert processor.get_start_time("clip.mp4", percentage) == start
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="ffmpeg is not installed")
+@pytest.mark.parametrize("size, expected", [
+    ("640x320", (100, 50)), ("320x640", (50, 100)),
+    # already small enough, so not made larger
+    ("60x40", (60, 40)),
+])
+def test_the_last_frame_fits_the_chosen_size(tmp_path, size, expected):
+    """Both the width and the height are limited, also for a vertical video."""
+    import base64
+    import io
+    import subprocess
+    from types import SimpleNamespace
+    from PIL import Image
+
+    source = tmp_path / "clip.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s={size}:r=10:d=2", str(source)],
+                   check=True)
+
+    processor = video_processor(frame_position=100, max_size=100, include_audio=False)
+    processor.ffmpeg = shutil.which("ffmpeg")
+    processor.dataset = SimpleNamespace(log=lambda message: None)
+    processor.run_interruptable_process = lambda command, cleanup_paths=(): subprocess.run(command, capture_output=True)
+
+    payload, _, _ = processor.prepare_frame_and_audio(source, tmp_path / "compressed.mp4")
+    assert Image.open(io.BytesIO(base64.b64decode(payload[0]["data"]))).size == expected
 
 
 def test_container_path_passes_paths_to_ffmpeg_unquoted(tmp_path):

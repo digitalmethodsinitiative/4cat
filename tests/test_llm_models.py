@@ -6,9 +6,12 @@ Tests for LLM model task capabilities:
 - `common/lib/llm/clients/ollama_client.py` — deriving tasks and media types
   from Ollama's reported capabilities.
 
-These import neither `LLMAdapter` nor any server, so they run on host Python
-without the LangChain stack installed.
+These need no server. Only the `LLMAdapter` test needs the LangChain stack; it
+is skipped where that is not installed.
 """
+from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
 
 from common.lib.exceptions import LLMServerException
@@ -192,6 +195,47 @@ def test_library_respects_enabled_models(config):
         assert "disabled" not in get_model_library(config, task=task).get("Test Ollama", {})
 
 
+@pytest.mark.parametrize("server_type, reported, media_type, expected", [
+    ("ollama", ["text", "image"], "image", True),
+    ("ollama", ["text", "image"], "video", True),  # sent as one frame
+    ("ollama", ["text", "image"], "audio", False),
+    ("ollama", ["text"], "image", False),
+    ("ollama", [], "image", True),  # not known
+    ("openai-like", ["text"], "video", True),  # these servers do not report it
+    ("litellm", ["text", "image"], "image", False),
+    ("thirdparty", ["text", "image"], "image", False),
+])
+def test_media_a_model_can_embed(config, server_type, reported, media_type, expected):
+    config.settings["llm.servers"]["ollama-test"]["type"] = server_type
+    config.settings["llm.available_models"]["emb"]["supported_media_types"] = reported
+
+    from common.lib.llm.llm_client import get_available_models, resolve_model
+    assert ("emb" in get_available_models(config, "embed", {media_type})) is expected
+    assert (resolve_model(config, "emb", "embed", {media_type})[0] is not None) is expected
+    # for text it does not matter
+    assert "emb" in get_available_models(config, "embed")
+
+
+def test_task_chosen_by_admin_replaces_the_detected_one(config):
+    """The admin choice counts for the options list and when running."""
+    config.settings["llm.model_tasks"] = {"gen": ["embed"], "legacy": ["generate", "embed"], "disabled": ["embed"]}
+
+    assert set(get_model_library(config, task="generate")["Test Ollama"]) == {"both", "legacy"}
+    assert set(get_model_library(config, task="embed")["Test Ollama"]) == {"gen", "emb", "both", "legacy"}
+
+    from common.lib.llm.llm_client import resolve_model
+    assert resolve_model(config, "gen", task="embed")[0]["name"] == "Generative"
+    assert resolve_model(config, "gen", task="generate")[0] is None
+
+
+def test_admin_can_use_a_model_without_a_detected_task(config):
+    config.settings["llm.available_models"]["gen"]["supported_tasks"] = []
+    assert "gen" not in get_model_library(config)["Test Ollama"]
+
+    config.settings["llm.model_tasks"] = {"gen": ["generate"]}
+    assert "gen" in get_model_library(config)["Test Ollama"]
+
+
 def test_library_without_local_access_drops_local_models(config):
     """Without `llm.access` only third-party models may be offered."""
     config.settings["llm.access"] = False
@@ -207,6 +251,65 @@ def test_library_empty_when_no_model_supports_task():
         "llm.access": True,
     })
     assert get_model_library(config, task="embed") == {}
+
+
+# --------------------------------------------------------------------------- #
+# the processors that send prompts
+
+def test_prompt_processors_need_a_model_that_takes_prompts(config):
+    """With only embedding models enabled there is nothing to choose from."""
+    from processors.machine_learning.llm_prompter import LLMPrompter
+    from processors.machine_learning.prompt_compass import PromptCompassRunner
+
+    dataset = SimpleNamespace(get_extension=lambda: "csv")
+    for processor in (LLMPrompter, PromptCompassRunner):
+        config.settings["llm.enabled_models"] = ["gen", "emb"]
+        assert processor.is_compatible_with(dataset, config)
+
+        config.settings["llm.enabled_models"] = ["emb"]
+        assert not processor.is_compatible_with(dataset, config)
+
+
+def test_prompt_compass_follows_the_task_chosen_by_admin(config):
+    """The default model must be one of the options, and model cards must belong to one."""
+    from processors.machine_learning.prompt_compass import PromptCompassRunner
+
+    config.settings["PATH_ROOT"] = Path(__file__).parent.parent
+    config.settings["llm.enabled_models"] = ["gen", "both"]
+    config.settings["llm.model_tasks"] = {"both": ["embed"]}
+    for model_id, model in config.settings["llm.available_models"].items():
+        model["model_card"] = f"https://example.com/{model_id}"
+
+    options = PromptCompassRunner.get_options(config=config)
+    assert options["model"]["options"] == {"Test Ollama": {"gen": "Generative"}}
+    assert options["model"]["default"] == "gen"
+
+    cards = [option for option in options.values() if "model card" in option.get("help", "")]
+    assert [card["requires"] for card in cards] == ["model==gen"]
+
+
+@pytest.mark.parametrize("given_key, passed_key", [("secret", "secret"), (None, "")])
+def test_prompt_compass_passes_on_the_api_key_and_names_the_model(config, given_key, passed_key):
+    from processors.machine_learning.llm_prompter import LLMPrompter
+    from processors.machine_learning.prompt_compass import PromptCompassRunner
+
+    model_id = "ollama://localhost/org/test-model:1b"
+    config.settings["llm.available_models"][model_id] = {
+        "name": "Test model (1B)", "local_id": "org/test-model:1b", "server": "ollama-test"}
+    config.settings["llm.enabled_models"] = [model_id]
+
+    runner = SimpleNamespace(
+        config=config,
+        dataset=SimpleNamespace(update_label=lambda label: None),
+        get_prompt_library=lambda config: [{"name": "Find Topic"}],
+        parameters={"model": model_id, "api_key": given_key, "task": "task-1", "task-1": "Topic of [body]?",
+                    "temperature": 0.1})
+    parameters = PromptCompassRunner.get_processor_pipeline(runner)[0]["parameters"]
+
+    assert parameters["annotation_label"] == "find_topic:org/test-model:1b"
+    assert parameters["api_key"] == passed_key
+    # so that it is not kept with the dataset
+    assert LLMPrompter.get_options(config=config)["api_key"]["sensitive"]
 
 
 # --------------------------------------------------------------------------- #
@@ -244,6 +347,38 @@ def test_name_fallback_survives_missing_metadata(openai_client):
     assert openai_client.parse_supported_tasks(None) == ["generate"]
 
 
+@pytest.mark.parametrize("model_type,name,tasks", [
+    ("embedding", "bge-m3", ["embed"]),
+    ("llm", "embed-in-name-only", ["generate"]),
+    ("decision", "some-model", []),
+    ("base", "nomic-embed-text", ["embed"]),  # not an LM Studio type, so go by the name
+])
+def test_lm_studio_type_goes_before_the_name(openai_client, model_type, name, tasks):
+    assert openai_client.parse_supported_tasks({"key": name, "type": model_type}) == tasks
+
+
+@pytest.mark.parametrize("mode,name,tasks", [
+    ("embedding", "bge-m3", ["embed"]),
+    ("chat", "embed-in-name-only", ["generate"]),
+    ("responses", "some-model", ["generate"]),
+    ("image_generation", "some-model", []),
+    (None, "nomic-embed-text", ["embed"]),  # not known to LiteLLM, so go by the name
+    (None, "some-model", ["generate"]),
+])
+def test_litellm_mode_goes_before_the_name(mode, name, tasks):
+    from common.lib.llm.clients.litellm_client import LiteLLMClient
+    server = {"name": "l", "type": "litellm", "url": "http://h", "_id": "l"}
+    litellm_client = LiteLLMClient(DummyConfig(), server, log=None)
+
+    assert litellm_client.parse_supported_tasks({"model_name": name, "model_info": {"mode": mode}}) == tasks
+    assert litellm_client.parse_supported_tasks({"model_name": "some-model"}) == ["generate"]
+
+
+def test_model_that_can_do_neither_task_is_not_offered():
+    assert not supports_task({"supported_tasks": []}, "generate")
+    assert not supports_task({"supported_tasks": []}, "embed")
+
+
 def test_ollama_prefers_real_capabilities_over_the_name(client):
     """
     The heuristic cannot see that bge-m3 and all-minilm are embedders. Ollama
@@ -267,6 +402,54 @@ class FakeResponse:
         return self._payload
 
 
+LM_STUDIO_MODEL = {"type": "llm", "key": "google/gemma", "display_name": "Gemma", "publisher": "google",
+                   "capabilities": {"vision": True}}
+
+
+def fake_server(client, monkeypatch, pages):
+    """Let `client` talk to a server that has only these pages, and log what it asks for."""
+    asked = []
+
+    def fake_get(url, headers=None, timeout=None):
+        path = url.replace(client.base_url, "")
+        asked.append(path)
+        return FakeResponse(payload=pages[path]) if path in pages else FakeResponse(status_code=404)
+
+    monkeypatch.setattr(client._session, "get", fake_get)
+    return asked
+
+
+def test_lm_studio_uses_its_detailed_model_list(openai_client, monkeypatch):
+    """LM Studio has both lists; the standard one lacks names and capabilities."""
+    asked = fake_server(openai_client, monkeypatch, {
+        "/api/v1/models": {"models": [LM_STUDIO_MODEL]},
+        "/v1/models": {"data": [{"id": "google/gemma"}]},
+    })
+    entry = openai_client.build_model_entry(openai_client.list_models()[0])
+
+    assert asked == ["/api/v1/models"]
+    assert entry["local_id"] == "google/gemma"
+    assert entry["name"] == "Gemma (google)"
+    assert "image" in entry["supported_media_types"]
+
+
+@pytest.mark.parametrize("other_page", [
+    {},  # vLLM: no such page
+    {"/api/v1/models": {"error": "Unexpected endpoint"}},  # answers, but with no list
+])
+def test_standard_model_list_is_used_if_there_is_no_detailed_one(openai_client, monkeypatch, other_page):
+    fake_server(openai_client, monkeypatch, {**other_page, "/v1/models": {"data": [{"id": "Qwen/Qwen3"}]}})
+
+    assert openai_client.get_status() == 200
+    assert openai_client.build_model_entry(openai_client.list_models()[0])["local_id"] == "Qwen/Qwen3"
+
+
+def test_no_models_if_the_server_has_neither_list(openai_client, monkeypatch):
+    fake_server(openai_client, monkeypatch, {})
+    assert openai_client.get_status() == 404
+    assert openai_client.list_models() == []
+
+
 def test_text_embed_uses_the_standard_input_field(openai_client, monkeypatch):
     sent = {}
 
@@ -281,6 +464,26 @@ def test_text_embed_uses_the_standard_input_field(openai_client, monkeypatch):
     assert sent["url"] == "http://gpu:8000/v1/embeddings"
     assert sent["body"] == {"model": "m", "input": ["one", "two"]}
     assert vectors == [[0.1, 0.2], [0.3, 0.4]]
+
+
+@pytest.mark.parametrize("cut, ollama_field, vllm_fields", [
+    (False, False, {}),
+    (True, True, {"truncate_prompt_tokens": -1, "truncation_side": "right"}),
+])
+def test_long_texts_are_only_cut_if_asked_for(client, openai_client, monkeypatch, cut, ollama_field, vllm_fields):
+    sent = []
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        sent.append(json)
+        return FakeResponse(payload={"embeddings": [[0.1]], "data": [{"index": 0, "embedding": [0.1]}]})
+
+    monkeypatch.setattr(client._session, "post", fake_post)
+    monkeypatch.setattr(openai_client._session, "post", fake_post)
+    for server in (client, openai_client):
+        server.embed("m", ["one"], cut_long_texts=cut)
+
+    assert sent == [{"model": "m", "input": ["one"], "truncate": ollama_field},
+                    {"model": "m", "input": ["one"], **vllm_fields}]
 
 
 def test_media_embed_uses_messages_with_a_video_part(openai_client, monkeypatch):
@@ -327,11 +530,8 @@ def test_media_embed_keys_each_modality_separately(openai_client, monkeypatch):
         "type": "audio_url", "audio_url": {"url": "data:audio/wav;base64,WFla"}}
 
 
-def test_media_embed_can_send_the_text_as_an_instruction(openai_client, monkeypatch):
-    """
-    An instruction steers the embedding from the system turn; left in the user
-    turn it would be embedded along with the video.
-    """
+def test_media_embed_keeps_instruction_and_text_apart(openai_client, monkeypatch):
+    """The instruction goes in the system message, a caption goes with the video."""
     sent = {}
 
     def fake_post(url, headers=None, json=None, timeout=None):
@@ -340,19 +540,20 @@ def test_media_embed_can_send_the_text_as_an_instruction(openai_client, monkeypa
 
     monkeypatch.setattr(openai_client._session, "post", fake_post)
     media = [{"type": "video", "mime": "video/mp4", "data": "QUJD"}]
-    openai_client.embed("m", ["Represent the video."], media=media, text_as_instruction=True)
+    openai_client.embed("m", ["a caption"], media=media, instruction="Represent the video.")
 
     system, user, assistant = sent["body"]["messages"]
     assert system == {"role": "system", "content": [{"type": "text", "text": "Represent the video."}]}
     assert user == {"role": "user",
-                    "content": [{"type": "video_url", "video_url": {"url": "data:video/mp4;base64,QUJD"}}]}
+                    "content": [{"type": "video_url", "video_url": {"url": "data:video/mp4;base64,QUJD"}},
+                                {"type": "text", "text": "a caption"}]}
     # left open, so the prompt ends where the model takes its vector
     assert assistant == {"role": "assistant", "content": [{"type": "text", "text": ""}]}
     assert sent["body"]["continue_final_message"] is True
     assert sent["body"]["add_special_tokens"] is True
 
 
-def test_media_embed_without_text_sends_no_system_turn(openai_client, monkeypatch):
+def test_media_embed_without_instruction_sends_no_system_turn(openai_client, monkeypatch):
     """No instruction means the model's chat template supplies its default."""
     sent = {}
 
@@ -362,19 +563,37 @@ def test_media_embed_without_text_sends_no_system_turn(openai_client, monkeypatc
 
     monkeypatch.setattr(openai_client._session, "post", fake_post)
     openai_client.embed("m", [""], media=[{"type": "image", "mime": "image/jpeg", "data": "QUJD"}],
-                        text_as_instruction=True)
+                        instruction="")
 
     assert [message["role"] for message in sent["body"]["messages"]] == ["user", "assistant"]
 
 
-def test_ollama_has_no_separate_instruction_channel(client):
-    """
-    The media processor passes the flag to whichever client it has. Ollama has
-    no system role on this endpoint, so the text simply accompanies the media
-    either way - the flag must not change the payload or raise.
-    """
-    media = [{"type": "image", "data": "IMG"}]
-    assert client.build_input(["describe"], media) == [{"text": "describe", "image": "IMG"}]
+@pytest.mark.parametrize("media", [None, [{"type": "image", "data": "IMG"}]])
+def test_ollama_refuses_an_instruction(client, monkeypatch, media):
+    """Ollama can only take it as text, which changes the result without reliably steering it."""
+    sent = []
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        sent.append(json["input"])
+        return FakeResponse(payload={"embeddings": [[0.1]]})
+
+    monkeypatch.setattr(client._session, "post", fake_post)
+
+    with pytest.raises(LLMServerException, match="does not support a separate prompt or instruction"):
+        client.embed("m", ["some text"], media=media, instruction="Represent the image.")
+    assert sent == []
+
+    # an empty instruction is fine, and text is still embedded
+    client.embed("m", ["some text"], media=media, instruction="")
+    assert sent == [[{"text": "some text", "image": "IMG"}] if media else ["some text"]]
+
+
+def test_instruction_for_text_is_refused_rather_than_ignored(openai_client, monkeypatch):
+    """The request for text has no place for an instruction."""
+    monkeypatch.setattr(openai_client._session, "post", lambda *args, **kwargs: pytest.fail("should not be sent"))
+
+    with pytest.raises(LLMServerException, match="only supported when embedding media"):
+        openai_client.embed("m", ["some text"], instruction="Identify the topic.")
 
 
 def test_media_embed_rejects_a_length_mismatch(openai_client):
@@ -415,6 +634,48 @@ def test_wrong_vector_count_is_refused(openai_client, monkeypatch):
         openai_client.embed("m", ["one", "two"])
 
 
+@pytest.fixture
+def litellm_client():
+    from common.lib.llm.clients.litellm_client import LiteLLMClient
+    server = {"name": "l", "type": "litellm", "url": "http://proxy:4000", "auth_header": "Authorization: Bearer",
+              "auth_key": "SECRET", "_id": "l"}
+    return LiteLLMClient(DummyConfig(), server, log=None)
+
+
+def test_litellm_embeds_text(litellm_client, monkeypatch):
+    sent = {}
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        sent["url"], sent["headers"], sent["body"] = url, headers, json
+        return FakeResponse(payload={"data": [{"index": 1, "embedding": [2.0]}, {"index": 0, "embedding": [1.0]}]})
+
+    monkeypatch.setattr(litellm_client._session, "post", fake_post)
+
+    assert litellm_client.embed("my-embedder", ["one", "two"], dimensions=1) == [[1.0], [2.0]]
+    assert sent["url"] == "http://proxy:4000/v1/embeddings"
+    assert sent["headers"]["Authorization"] == "Bearer SECRET"
+    assert sent["body"] == {"model": "my-embedder", "input": ["one", "two"], "dimensions": 1}
+
+
+@pytest.mark.parametrize("unsupported", [{"media": [{"type": "image", "data": "IMG"}]}, {"instruction": "Find topics"},
+                                         {"cut_long_texts": True}])
+def test_litellm_refuses_what_it_cannot_embed(litellm_client, monkeypatch, unsupported):
+    """Embedding only the text would give a result that looks fine but is not what was asked for."""
+    monkeypatch.setattr(litellm_client._session, "post", lambda *args, **kwargs: pytest.fail("should not be sent"))
+
+    with pytest.raises(LLMServerException, match="not supported"):
+        litellm_client.embed("my-embedder", ["a caption"], **unsupported)
+
+
+def test_not_found_error_includes_the_answer_of_the_server(litellm_client, monkeypatch):
+    """Through LiteLLM, a 404 can also come from the model behind it."""
+    monkeypatch.setattr(litellm_client._session, "post", lambda *args, **kwargs: FakeResponse(
+        status_code=404, payload={"error": "model has no embeddings"}, text="model has no embeddings"))
+
+    with pytest.raises(LLMServerException, match="model has no embeddings"):
+        litellm_client.embed("my-embedder", ["one"])
+
+
 # --------------------------------------------------------------------------- #
 # auth header spellings
 
@@ -436,6 +697,25 @@ def test_bearer_token_spellings_all_produce_one_valid_header(header, key):
 
     assert client._headers["Authorization"] == "Bearer SECRET"
     assert not any(":" in name for name in client._headers)
+
+
+@pytest.mark.parametrize("server_type", ["ollama", "litellm", "openai-like"])
+@pytest.mark.parametrize("header,key", [
+    ("Authorization: Bearer", "SECRET"),
+    ("Authorization", "Bearer SECRET"),
+])
+def test_prompts_use_the_same_auth_header_as_the_model_list(server_type, header, key):
+    """
+    Prompts are sent by LangChain rather than by the server client, so a header
+    only the client understands gives a server that looks fine but fails on
+    every prompt.
+    """
+    adapter = pytest.importorskip("common.lib.llm.adapter")
+    server = {"name": "v", "type": server_type, "url": "http://h", "auth_header": header, "auth_key": key, "_id": "v"}
+    llm = adapter.LLMAdapter(model={"wrapper": server_type, "local_id": "m"}, server=server).llm
+
+    headers = llm.client_kwargs["headers"] if server_type == "ollama" else llm.default_headers
+    assert headers == {"Authorization": "Bearer SECRET"}
 
 
 def test_plain_header_name_is_left_alone():
