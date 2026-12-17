@@ -2104,6 +2104,17 @@ def test_one_refused_text_does_not_cost_the_others(tmp_path, monkeypatch):
     assert processor.client.requests == 3 + 50
 
 
+def test_empty_values_are_not_embedded(tmp_path, monkeypatch):
+    """Some data sources use a null for e.g. a post without a title."""
+    texts = [{"title": None, "body": "text"}, {"title": "", "body": "text"}, {"title": None, "body": None},
+             {"title": 0, "body": "text"}, {"body": "text"}]
+    processor = run_text_embedder(tmp_path, monkeypatch, texts, columns=["title", "body"])
+
+    # a zero is a value, so that does count
+    assert [(row["id"], row["text"]) for row in read_rows(processor)] == [
+        (0, "text"), (1, "text"), (3, "0\ntext"), (4, "text")]
+
+
 def test_long_texts_do_not_stop_the_run(tmp_path, monkeypatch):
     processor = run_text_embedder(tmp_path, monkeypatch, ["much too long for this model"] * 40 + ["short"] * 50)
     assert "40 item(s) could not be embedded" in processor.dataset.warning

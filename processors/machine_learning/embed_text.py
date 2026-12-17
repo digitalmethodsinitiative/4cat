@@ -233,7 +233,9 @@ class GenerateTextEmbeddings(BasicProcessor):
 
                     processed += 1
 
-                    text = "\n".join([str(item.get(column, "")) for column in columns]).strip()
+                    # leave out empty values, or they would be embedded as the word 'None'
+                    values = [item.get(column) for column in columns]
+                    text = "\n".join([str(value) for value in values if value not in (None, "")]).strip()
                     if not text:
                         # nothing to embed; an all-zero vector would be
                         # indistinguishable from a real one, so leave the item out
