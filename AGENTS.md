@@ -65,7 +65,7 @@ FourcatModule (common/lib/fourcat_module.py)
 - `datasets` — all datasets (key, type, key_parent for chaining, parameters as JSON, result_file, status, progress, etc.).
 - `datasets_owners` — many-to-many user-dataset ownership.
 - `annotations` — dataset item annotations.
-- `metrics` — datasource metrics by date.
+- `metrics` — 4CAT's own metrics, such as the size of the data folder, log folder and database.
 - `users` — user accounts (name, password hash, userdata JSON, tags JSONB).
 - `access_tokens` — API access tokens.
 - `users_favourites`, `users_notifications` — user preferences and notifications.

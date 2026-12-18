@@ -35,34 +35,11 @@
 
         <aside>
             <h2><span>Available data sources</span></h2>
-            <p>The following data sources and boards are currently available for analysis:</p>
+            <p>The following data sources are currently available for analysis:</p>
             <ul class="datasource-list">
-                {% if stats %}
-                    {% for datasource in datasources %}{% if datasource != "overall" %}
-                        <li>
-                            {{ stats[datasource]["name"] if "name" in stats[datasource] else datasource|capitalize }}
-                            {% if "boards" in datasources[datasource] and datasources[datasource]["boards"] != "*" and datasources[datasource]["boards"] != ["*"] %}
-                                <ul>
-                                    {% for board in datasources[datasource]["boards"]|sort %}
-                                        <li>
-                                            {{ board }}
-                                            {% if datasource in stats and board in stats[datasource]["boards"] %}
-                                            ({{ stats[datasource]["boards"][board]["posts"]|numberify }} posts
-                                            from {{ stats[datasource]["boards"][board]["first"]|datetime('%d %b %Y')|safe }} to {{ stats[datasource]["boards"][board]["last"]|datetime('%d %b %Y'
-                                            )
-                                            }})
-                                            {% endif %}
-                                        </li>
-                                    {% endfor %}
-                                </ul>
-                            {% endif %}
-                        </li>
-                    {% endif %}{% endfor %}
-                {% else %}
-                    {% for datasource in datasources %}
-                        <li>{{ datasources[datasource].name }}</li>
-                    {% endfor %}
-                {% endif %}
+                {% for datasource in datasources %}
+                    <li>{{ datasources[datasource].name }}</li>
+                {% endfor %}
             </ul>
         {% if importables %}
             <p><br>The following datasource{% if importables|length != 1 %}s{% endif %} can be captured via <a href="https://github.com/digitalmethodsinitiative/zeeschuimer">Zeeschuimer</a>:</p>

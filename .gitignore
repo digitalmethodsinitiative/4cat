@@ -27,7 +27,6 @@ webtool/fourcat/static/data/word_embeddings/
 webtool/fourcat/static/boards.json
 webtool/pages/reject-template.md
 webtool/pages/access-policy.md
-stats.json
 news.json
 ANNOUNCEMENT.md
 backend/4cat.pid

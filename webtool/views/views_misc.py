@@ -10,7 +10,7 @@ import traceback
 
 from pathlib import Path
 
-from flask import Blueprint, request, render_template, jsonify, Response, redirect, url_for, g, current_app
+from flask import Blueprint, request, render_template, Response, redirect, url_for, g, current_app
 from flask_login import login_required
 from werkzeug.exceptions import HTTPException, InternalServerError
 
@@ -80,18 +80,6 @@ def show_frontpage():
 @component.route("/about/")
 @login_required
 def show_about():
-    # load corpus stats that are generated daily, if available
-    stats_path = Path(g.config.get('PATH_ROOT'), "stats.json")
-    if stats_path.exists():
-        with stats_path.open() as stats_file:
-            stats = stats_file.read()
-        try:
-            stats = json.loads(stats)
-        except json.JSONDecodeError:
-            stats = None
-    else:
-        stats = None
-
     news_path = Path(g.config.get('PATH_ROOT'), "news.json")
     if news_path.exists():
         with news_path.open() as news_file:
@@ -110,7 +98,7 @@ def show_about():
                    k in g.config.get("datasources.enabled") and not v["importable"]}
     importables = {k: v for k, v in g.modules.datasources.items() if (v["importable"] and k in g.config.get("datasources.enabled"))}
 
-    return render_template("frontpage.html", stats=stats, news=news, datasources=datasources, importables=importables)
+    return render_template("frontpage.html", news=news, datasources=datasources, importables=importables)
 
 
 @component.route("/robots.txt")
@@ -191,16 +179,6 @@ def data_overview(datasource=None):
         references = worker_class.references if hasattr(worker_class, "references") else None        
 
     return render_template('data-overview.html', datasources=datasources, datasource_id=datasource_id, description=description, labels=labels, github_url=github_url, references=references, example_keys=example_keys)
-
-@component.route('/get-boards/<string:datasource>/')
-@login_required
-def getboards(datasource):
-    if datasource not in g.config.get("datasources.enabled"):
-        result = False
-    else:
-        result = g.config.get(datasource + "-search.boards", False)
-
-    return jsonify(result)
 
 @component.route('/page/<string:page>/')
 def show_page(page):
