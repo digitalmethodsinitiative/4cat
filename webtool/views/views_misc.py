@@ -169,7 +169,8 @@ def data_overview(datasource=None):
 
         datasource_id = datasource
         worker_class = g.modules.get_datasource_worker(datasource_id)
-        # Database IDs may be different from the Datasource ID (e.g. the datasource "4chan" became "fourchan" but the database ID remained "4chan")
+        # A local data source can name its database tables with a prefix
+        # other than its own ID
         database_db_id = worker_class.prefix if hasattr(worker_class, "prefix") else datasource_id
 
         # Get description

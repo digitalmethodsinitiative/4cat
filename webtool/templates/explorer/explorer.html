@@ -55,11 +55,6 @@ for (const a in annotation_fields) {
 {{ datasource|explorer_css|safe }}
 </style>
 
-<!-- Flags for chan items -->
-{% if datasource == '4chan' %}
-	<link rel="stylesheet" type="text/css" href="{{url_for('static', filename='css/flags.css')}}">
-{% endif %}
-
 <!-- The actual dataset items -->
 <div class="explorer-content-container">
 	<div class="explorer-content">

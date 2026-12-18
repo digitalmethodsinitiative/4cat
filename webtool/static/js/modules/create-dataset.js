@@ -534,33 +534,7 @@ export const query = {
         done server-side.
         */
 
-        let valid = true;
-
-        // Country flag check
-        if ($('#check-country-flag').is(':checked') && ($('#body-input').val()).length < 2 && valid) {
-
-            let common_countries = ['US', 'GB', 'CA', 'AU'];
-            let country = $('#country_flag').val();
-
-            // Don't allow querying without date ranges for the common countries
-            if (common_countries.includes(country)) {
-                let min_date = $('#option-daterange-min').val();
-                let max_date = $('#option-daterange-max').val();
-
-                // Max three monhts for the common country flags without any body parameters
-                if (max_date - min_date > 7889231) {
-                    valid = false;
-                    popup.alert('The date selected is more than three months. Select a date range of max. three months and try again. Only the most common country flags on 4chan/pol/ (US, UK, Canada, Australia) have a date restriction.', 'Error');
-                } else {
-                    valid = false;
-                    $('#input-min-time').focus().select();
-                    popup.alert('The most common country flags on 4chan/pol/ (US, Canada, Australia) have a date restriction when you want to retreive all of their posts. Select a date range of max. three months and try again.', 'Error');
-                }
-            }
-        }
-
-        // Return true if everyting is passed
-        return valid;
+        return true;
     },
 
     /**
