@@ -269,7 +269,9 @@ RULES: list[TranslationError] = [
             "objects while the real value is still in `legacy`, so `??` blanked "
             "the author name, full name and avatar and left the post link pointing "
             "at `/i/web/status/<id>`; Instagram sends an empty-string author id, "
-            "so `??` returns that instead of falling through to `pk`. A "
+            "so `??` returns that instead of falling through to `pk`. Where the "
+            "left side can be a dict or a list, `||` keeps an empty one that "
+            "Python skips: write `py_truthy(a) ? a : b`. A "
             "`dict.get(k, default)` is not an `or` and takes neither operator "
             "— it is `py_get(d, k, default)`."
         ),
@@ -281,7 +283,8 @@ RULES: list[TranslationError] = [
         ),
         good=(
             "core['screen_name'] || legacy['screen_name'] || ''\n"
-            "author['id'] || author['pk']"
+            "author['id'] || author['pk']\n"
+            "py_truthy(post['nativeCreator']) ? post['nativeCreator'] : post['native_creator']   // can be {}"
         ),
         verify=(
             "Every fallback that Python wrote with `or` uses `||`; `??` appears "
@@ -327,6 +330,36 @@ RULES: list[TranslationError] = [
         # are one misuse seen from either side, so they get the same treatment:
         # prompt and checklist guidance only.
         lint_pattern=None,
+    ),
+    TranslationError(
+        id="-null-is-a-mistranslated-get",
+        prompt_rule=(
+            "Never write `|| null`. 4CAT's map_items do not use `or None`, so "
+            "`|| null` in a translation is always a `.get(k)` that was given an "
+            "operator, and it writes null where the platform sent an empty string, "
+            "a zero or a false. A `.get(k)` is `py_get(d, k)`, with no operator at "
+            "all. The rule stops at `null`: a Python `x or ''` is an `or`, and "
+            "stays `x || ''`."
+        ),
+        bad=(
+            "fields['mid'] || null          // weibo_comments; Python: fields.get('mid').\n"
+            "                               // The `or` rule's `||`, put on a .get: an\n"
+            "                               // empty mid became null instead of ''"
+        ),
+        good=(
+            "py_get(fields, 'mid')          // Python: fields.get('mid')\n"
+            "py_get(post, 'title') || ''    // Python: post.get('title') or '' - an `or`, so `||`"
+        ),
+        verify="The function contains no `|| null`.",
+        # Unlike `??`, this can be linted: no 4CAT datasource writes `or None`,
+        # so a match is the mistake in `bad` rather than a correct translation.
+        lint_pattern=re.compile(r"\|\|\s*null\b"),
+        lint_message=(
+            "`|| null` found. No 4CAT map_item writes `or None`, so this is almost "
+            "certainly a translated `.get(k)`, which is `py_get(d, k)`: `||` turns "
+            "an empty string, a zero or a false that the platform sent into null. "
+            "If the Python really does say `or None`, ignore this warning."
+        ),
     ),
 
     TranslationError(
@@ -410,8 +443,7 @@ RULES: list[TranslationError] = [
         prompt_rule=(
             "Empty `{}` and `[]` are TRUTHY in JavaScript but FALSY in Python. After "
             "`const user = node.user ?? {}`, `if (user)` is always true. Either guard on "
-            "the original nullable BEFORE defaulting, or check `Object.keys(user).length` "
-            "/ `arr.length`."
+            "the original nullable BEFORE defaulting, or test it with `py_truthy(user)`."
         ),
         bad="const user = node.user ?? {};\nif (user) { /* always true */ }",
         good="const user = node.user;\nif (user) { /* meaningful */ }",
@@ -425,11 +457,14 @@ RULES: list[TranslationError] = [
             "and `0`, so an empty array or object is TRUE there. `if some_list:` "
             "and `if (someList)` therefore take opposite branches on an empty "
             "list, and the JavaScript walks into the branch that reads "
-            "`someList[0]` and throws. Write a Python truthy test on a list as "
-            "`Array.isArray(x) && x.length`, and on an object as "
-            "`Object.keys(x).length`. `if not some_list:` is the same bug "
-            "mirrored: Python takes the 'nothing here' branch for `[]` and "
-            "`if (!someList)` does not. This is about whether a collection holds "
+            "`someList[0]` and throws. Write every Python truthy test on something "
+            "that can be a list or an object as `py_truthy(x)`: in an `if`, in a "
+            "conditional expression `a if x else b`, and in a yes/no flag. For a "
+            "string, a number, a boolean or None it gives the same answer as a "
+            "plain test, so it does no harm on a value that turns out not to be a "
+            "collection. `if not some_list:` is the same bug mirrored: Python takes "
+            "the 'nothing here' branch for `[]` and `if (!someList)` does not; "
+            "write `!py_truthy(someList)`. This is about whether a collection holds "
             "anything at all. It is NOT the translation of `any(xs)`, which asks "
             "whether any element is itself truthy \u2014 see the next rule."
         ),
@@ -437,18 +472,19 @@ RULES: list[TranslationError] = [
             "const videos_list = item['video']?.['bitRateList'];\n"
             "if (videos_list) {                     // [] is true in JavaScript\n"
             "    video_url = videos[0]['playApi'];  // TypeError on an empty list\n"
-            "}"
+            "}\n"
+            "is_image_post: py_get(item, 'imagePost') ? 'yes' : 'no'   // {} gives 'yes'"
         ),
         good=(
             "const videos_list = item['video']?.['bitRateList'];\n"
-            "if (Array.isArray(videos_list) && videos_list.length) {\n"
+            "if (py_truthy(videos_list)) {\n"
             "    video_url = videos[0]['playApi'];\n"
-            "}"
+            "}\n"
+            "is_image_post: py_truthy(py_get(item, 'imagePost')) ? 'yes' : 'no'"
         ),
         verify=(
-            "Every truthy test on a list or an object checks its contents "
-            "(`Array.isArray(x) && x.length`, `Object.keys(x).length`) rather than "
-            "the value itself."
+            "Every truthy test on something that can be a list or an object is "
+            "`py_truthy(x)` rather than the value itself."
         ),
         # Goes by the shape of the guard, since nothing here can know the type:
         # a bare truthy test on something *named* like a collection. Over the
@@ -463,8 +499,8 @@ RULES: list[TranslationError] = [
             "Bare truthy check on a name that looks like a collection. An empty "
             "`[]` or `{}` is false in Python and true in JavaScript, so this takes "
             "the opposite branch on an empty list, and the code inside then "
-            "indexes element `[0]` of it. Use `Array.isArray(x) && x.length` (or "
-            "`Object.keys(x).length`). NOTE: the check goes by the name, so a "
+            "indexes element `[0]` of it. Use `py_truthy(x)`. NOTE: the check "
+            "goes by the name, so a "
             "plural holding a string or a boolean is a false positive — ignore "
             "the warning if the value is not a list or an object."
         ),
@@ -473,7 +509,7 @@ RULES: list[TranslationError] = [
     TranslationError(
         id="translate-the-test-not-one-that-looks-like-it",
         prompt_rule=(
-            "Write the test the Python wrote, not one that looks near enough. Two "
+            "Write the test the Python wrote, not one that looks near enough. Three "
             "substitutions have gone wrong. First, Python `if x:` is a truthiness "
             "test, and for a plain value JavaScript's `if (x)` is the same test: "
             "`0`, `''`, `null` and `undefined` are false on both sides. "
@@ -484,20 +520,28 @@ RULES: list[TranslationError] = [
             "Second, Python `any(xs)` asks whether any ELEMENT is truthy, which is "
             "`xs.some(Boolean)` \u2014 NOT `xs.length`. A list of empty strings has a "
             "length but nothing truthy in it, so `xs.length` joins them into `','` "
-            "where Python returns `''`. For a truthy test on a list or object "
-            "itself, the rule above applies instead."
+            "where Python returns `''`. Third, a truthiness test is not a type "
+            "test. Weibo's `long_text.get('content')` came back as "
+            "`typeof longText.content === 'string'`, which accepts an empty string "
+            "where Python falls back to `text_raw`. A Python `isinstance(x, str)` "
+            "is a type test, and stays `typeof x === 'string'`. For a truthy test "
+            "on a list or object itself, the rule above applies instead."
         ),
         bad=(
             "node.location.lat != null ? `${lat},${lng}` : ''   // Python: if ....get('lat')\n"
-            "coauthors.length ? coauthors.join(',') : ''        // Python: if any(coauthors)"
+            "coauthors.length ? coauthors.join(',') : ''        // Python: if any(coauthors)\n"
+            "typeof longText.content === 'string'               // Python: and long_text.get('content')"
         ),
         good=(
             "node.location.lat ? `${lat},${lng}` : ''\n"
-            "coauthors.some(Boolean) ? coauthors.join(',') : ''"
+            "coauthors.some(Boolean) ? coauthors.join(',') : ''\n"
+            "longText.content\n"
+            "typeof raw === 'string'                            // Python: isinstance(raw, str), a type test"
         ),
         verify=(
             "Every Python truthiness test is a plain truthy test in JavaScript "
-            "rather than a null check, and every `any(xs)` is `xs.some(Boolean)`."
+            "rather than a null check or a type check, and every `any(xs)` is "
+            "`xs.some(Boolean)`."
         ),
         # Linting this means flagging `!= null` and `.length`, both of which are
         # right far more often than they are wrong here. Prompt and checklist only.
@@ -591,6 +635,29 @@ RULES: list[TranslationError] = [
             "is already wrapped in `Number(`."
         ),
     ),
+    TranslationError(
+        id="len-of-a-string-counts-characters",
+        prompt_rule=(
+            "Python `len(s)` counts characters. JavaScript `s.length` counts UTF-16 "
+            "units, and an emoji or another character outside the Basic "
+            "Multilingual Plane is two of them, so the two lengths differ on any "
+            "text with emoji in it. Where the Python compares or stores the length "
+            "of a string, write `[...s].length`, which counts characters as Python "
+            "does. X's `get_full_text` keeps whichever of two versions of a post is "
+            "longer, and with `.length` it picked the other one for an emoji-heavy "
+            "post. The length of a list is the same on both sides and stays "
+            "`.length`."
+        ),
+        bad="return noteText.length > text.length ? noteText : text;",
+        good="return [...noteText].length > [...text].length ? noteText : text;",
+        verify=(
+            "Every `len()` of a string in the Python is `[...s].length` in the "
+            "JavaScript."
+        ),
+        # `.length` on lists is everywhere and correct; nothing here can tell a
+        # string from a list. Prompt and checklist only.
+        lint_pattern=None,
+    ),
 
     # ---- Regex translation traps ----
 
@@ -644,7 +711,7 @@ RULES: list[TranslationError] = [
         prompt_rule=(
             "`js/lib.js` is loaded as a plain `<script>`, NOT an ES module. Its "
             "declarations (`MappedItem`, `MissingMappedField`, `MapItemException`, "
-            "`strip_tags`, `normalize_url_encoding`, `formatUtcTimestamp`) are GLOBALS. "
+            "`strip_tags`, `readable_url`, `formatUtcTimestamp`) are GLOBALS. "
             "Never write `import { ... } from '../js/lib.js'` — that import fails at "
             "runtime."
         ),
