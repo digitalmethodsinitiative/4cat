@@ -47,27 +47,17 @@ class ThreadMetadata(BasicProcessor):
                 threads[post["thread_id"]] = {
                     "subject": post.get("subject", ""),
                     "first_post": 0,
-                    "image_md5": "",  # only relevant for the chans
-                    "country_name": "",  # only relevant for the chans
                     "op_body": "",
                     "author": "",
                     "last_post": 0,
-                    "images": 0,
                     "count": 0,
                 }
 
             if post.get("subject"):
                 threads[post["thread_id"]]["subject"] = post.get("subject", "")
 
-            if post.get("image_md5"):
-                threads[post["thread_id"]]["images"] += 1
-
             if post["id"] == post["thread_id"]:
                 threads[post["thread_id"]]["author"] = post.get("author", "")
-                threads[post["thread_id"]]["country_name"] = post.get(
-                    "country_name", "N/A"
-                )
-                threads[post["thread_id"]]["image_md5"] = post.get("image_md5", "N/A")
                 threads[post["thread_id"]]["op_body"] = post.get("body", "")
 
             try:
@@ -127,15 +117,6 @@ class ThreadMetadata(BasicProcessor):
                     } if threads[thread_id]["last_post"] and threads[thread_id]["first_post"]
 					else {"thread_age": "", "thread_age_friendly": ""}
                 ),
-                **(
-                    {
-                        "num_images": threads[thread_id]["images"],
-                        "image_md5": threads[thread_id]["image_md5"],
-                        "country_code": threads[thread_id]["country_code"],
-                    }
-                    if self.source_dataset.type in ("fourchan", "eightchan", "eightkun")
-                    else {}
-                )
             }
             for thread_id in threads
         ]
