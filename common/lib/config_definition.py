@@ -651,13 +651,13 @@ config_definition = {
                 "type": UserInput.OPTION_TEXT,
                 "help": "Authentication Header",
                 "default": "",
-                "tooltip": "The HTTP header used to authenticate with the server (e.g. 'X-API-KEY', 'Authorization'). Passed with the Authentication Key as value.",
+                "tooltip": "The HTTP header used to authenticate with the server (e.g. 'X-API-KEY', 'Authorization'). Passed with the Authentication Key as value. For a bearer token you can write either 'Authorization' with 'Bearer <key>' as the value, or 'Authorization: Bearer' with just the key.",
             },
             "auth_key": {
                 "type": UserInput.OPTION_TEXT,
                 "default": "",
                 "help": "Authentication Key",
-                "tooltip": "The API key to access the LLM server, if required.",
+                "tooltip": "The API key to access the LLM server, if required. 'Bearer <key>' for bearer tokens.",
             },
         }
     },
@@ -674,6 +674,15 @@ config_definition = {
         "default": [],
         "help": "Enabled LLM models",
         "tooltip": "List of model keys enabled for use. Managed via the LLM Server settings panel.",
+        "indirect": True,
+        "global": True
+    },
+    "llm.model_tasks": {
+        "type": UserInput.OPTION_TEXT_JSON,
+        "default": {},
+        "help": "Corrected model tasks",
+        "tooltip": "What models are used for, by model key, where an admin chose something else than what 4CAT "
+                   "detected. Managed via the LLM Server settings panel.",
         "indirect": True,
         "global": True
     },
