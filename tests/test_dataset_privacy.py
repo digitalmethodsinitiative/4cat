@@ -19,13 +19,18 @@ from flask import Flask, g
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 
+from backend.lib.processor import BasicProcessor
+
 ROOT = Path(__file__).parent.parent
 PERMISSION = "privileges.can_make_dataset_public"
 
 
-class Worker:
+class Worker(BasicProcessor):
     """
     The least a data source worker needs in order to create a dataset
+
+    It inherits from the real base class so that the view runs the same
+    checks on its input as it does for any real data source.
     """
     type = "test-search"
     extension = "csv"
@@ -81,6 +86,7 @@ def create_dataset(api_tool, monkeypatch, may_make_public, form):
         g.config = MagicMock()
         g.config.get.side_effect = lambda key, default=None: may_make_public if key == PERMISSION else default
         g.db = MagicMock()
+        g.log = MagicMock()
         g.queue = MagicMock()
         g.modules = MagicMock()
         g.modules.datasources = {"test": {"name": "Test"}}
