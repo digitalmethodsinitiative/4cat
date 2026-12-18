@@ -268,13 +268,6 @@ config_definition = {
                    "'10/hour', '5/minute'. You can also combine these, e.g. '100/day;10/hour'.",
         "global": True
     },
-    "4cat.sphinx_host": {
-        "type": UserInput.OPTION_TEXT,
-        "default": "localhost",
-        "help": "Sphinx host",
-        "tooltip": "Sphinx is used for full-text search in data sources that store their data in 4CAT's own database, and requires additional setup (see 4CAT wiki on GitHub).",
-        "global": True
-    },
     # proxy stuff; one request queue is shared by the whole backend, so these
     # cannot differ per user tag
     "proxies.intro": {

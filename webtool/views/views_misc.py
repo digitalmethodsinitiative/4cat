@@ -9,13 +9,12 @@ import markdown2
 import traceback
 
 from pathlib import Path
-from datetime import datetime
 
 from flask import Blueprint, request, render_template, jsonify, Response, redirect, url_for, g, current_app
 from flask_login import login_required
 from werkzeug.exceptions import HTTPException, InternalServerError
 
-from webtool.lib.helpers import pad_interval, error
+from webtool.lib.helpers import error
 
 from common.lib.helpers import get_datasource_example_keys
 
@@ -159,8 +158,6 @@ def data_overview(datasource=None):
     # Get information for a specific data source
     datasource_id = None
     description = None
-    total_counts = None
-    daily_counts = None
     references = None
     labels = None
     example_keys = None
@@ -169,10 +166,6 @@ def data_overview(datasource=None):
 
         datasource_id = datasource
         worker_class = g.modules.get_datasource_worker(datasource_id)
-        # A local data source can name its database tables with a prefix
-        # other than its own ID
-        database_db_id = worker_class.prefix if hasattr(worker_class, "prefix") else datasource_id
-
         # Get description
         description_path = Path(datasources[datasource_id].get("path"), "DESCRIPTION.md")
         if description_path.exists():
@@ -195,35 +188,9 @@ def data_overview(datasource=None):
         if datasource_id not in ["upload"]:  # ignore upload as keys are variable
             example_keys = get_datasource_example_keys(db=g.db, modules=g.modules, dataset_type=worker_class.type)
 
-        # Get daily post counts for local datasource to display in a graph
-        if is_local == "local":
-
-            total_counts = g.db.fetchall("SELECT board, SUM(count) AS post_count FROM metrics WHERE metric = 'posts_per_day' AND datasource = %s GROUP BY board", (database_db_id,))
-
-            if total_counts:
-                
-                total_counts = {d["board"]: d["post_count"] for d in total_counts}
-                
-                boards = set(total_counts.keys())
-                
-                # Fetch date counts per board from the database
-                db_counts = g.db.fetchall("SELECT board, date, count FROM metrics WHERE metric = 'posts_per_day' AND datasource = %s", (database_db_id,))
-
-                # Get the first and last days for padding
-                all_dates = [datetime.strptime(row["date"], "%Y-%m-%d").timestamp() for row in db_counts]
-                first_date = datetime.fromtimestamp(min(all_dates))
-                
-                # Format the dates in a regular dictionary to be used by Highcharts
-                daily_counts = {"first_date": (first_date.year, first_date.month, first_date.day)}
-                for board in boards:
-                    daily_counts[board] = {row["date"]: row["count"] for row in db_counts if row["board"] == board}
-                    # Then make sure the empty dates are filled with 0
-                    # and each board has the same amount of values.
-                    daily_counts[board] = [v for k, v in pad_interval(daily_counts[board], first_interval=first_date)[1].items()]
-
         references = worker_class.references if hasattr(worker_class, "references") else None        
 
-    return render_template('data-overview.html', datasources=datasources, datasource_id=datasource_id, description=description, labels=labels, total_counts=total_counts, daily_counts=daily_counts, github_url=github_url, references=references, example_keys=example_keys)
+    return render_template('data-overview.html', datasources=datasources, datasource_id=datasource_id, description=description, labels=labels, github_url=github_url, references=references, example_keys=example_keys)
 
 @component.route('/get-boards/<string:datasource>/')
 @login_required
