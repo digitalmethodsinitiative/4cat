@@ -77,12 +77,7 @@ for conf in confs:
 	defined_sources = regex_source.findall(confsrc)
 
 	# parse found sources into index definitions
-	# this is to ensure index names conform given the change to datasource names
-	prefixes = {"fourchan": "4chan", "eightchan": "8chan", "eightkun": "8kun"}
-	if datasource in prefixes:
-		prefix = prefixes[datasource]
-	else:
-		prefix = datasource
+	prefix = datasource
 	for source in defined_sources:
 		print("...adding one Sphinx source for data source %s" % datasource_id)
 		sources.append("source %s : 4cat {%s}" % source)
