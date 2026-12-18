@@ -235,7 +235,9 @@ class SearchTelegram(Search):
         :param dict query:  Query parameters, as part of the DataSet object
         :return list:  Posts, sorted by thread and post ID, in ascending order
         """
-        if "api_phone" not in query or "api_hash" not in query or "api_id" not in query:
+        # check the values, since the keys are there even if credentials were
+        # deleted from the dataset
+        if not query.get("api_phone") or not query.get("api_hash") or not query.get("api_id"):
             self.dataset.update_status("Could not create dataset since the Telegram API Hash and ID are missing. Try "
                                        "creating it again from scratch.", is_final=True)
             return None

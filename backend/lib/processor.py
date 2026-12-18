@@ -16,11 +16,12 @@ from pathlib import PurePath, Path
 
 from backend.lib.worker import BasicWorker
 from common.lib.dataset import DataSet, StatusType
+from common.lib.archive_metadata import is_support_file
 from common.lib.compatibility import Compatibility
 from common.lib.fourcat_module import FourcatModule
 from common.lib.helpers import get_software_commit, remove_nuls, send_email, hash_to_md5, looks_like_email_address
 from common.lib.exceptions import (WorkerInterruptedException, ProcessorInterruptedException, ProcessorException,
-                                   DataSetException, MapItemException, AnnotationException)
+                                   DataSetException, MapItemException, AnnotationException, MetadataException)
 from common.config_manager import ConfigWrapper
 from common.lib.user import User
 
@@ -677,6 +678,31 @@ class BasicProcessor(FourcatModule, BasicWorker, metaclass=abc.ABCMeta):
 
         return staging_area
 
+    def get_media_metadata(self, dataset=None):
+        """
+        Read the media metadata of a dataset, if it can be used
+
+        A media archive without a metadata file is normal (e.g. uploaded
+        media), so that is not logged. A metadata file that cannot be read
+        (e.g. it is damaged) is logged in this processor's dataset log, so
+        the researcher can see why the results are not linked to items.
+
+        :param DataSet dataset:  Dataset to read the metadata of. Defaults to
+          the source dataset.
+        :return MediaArchiveMetadata|None:  The metadata, or `None` if there
+          is none that can be used
+        """
+        if dataset is None:
+            dataset = self.source_dataset
+
+        try:
+            return dataset.read_media_metadata()
+        except FileNotFoundError:
+            return None
+        except MetadataException as e:
+            self.dataset.log(f"Could not use the metadata file of dataset {dataset.key}: {e}")
+            return None
+
     def extract_archived_file_by_name(self, filename, archive_path, staging_area=None):
         """
         Extract a file from an archive by name
@@ -749,7 +775,8 @@ class BasicProcessor(FourcatModule, BasicWorker, metaclass=abc.ABCMeta):
           archive and deleted afterwards. If a folder, all files in the folder
           will be added and the folder will be deleted afterwards.
         :param int num_items: Items in the dataset. If None, the amount of
-          files added to the archive will be used.
+          files added to the archive will be used, leaving out the support
+          files (metadata, logs) that iterating the archive skips.
         :param int compression:  Type of compression to use. By default, files
           are not compressed, to speed up unarchiving.
         :param bool finish:  Finish the dataset/job afterwards or not?
@@ -770,7 +797,9 @@ class BasicProcessor(FourcatModule, BasicWorker, metaclass=abc.ABCMeta):
             for output_path in files:
                 zip.write(output_path, output_path.name)
                 output_path.unlink()
-                done += 1
+                if not is_support_file(output_path.name):
+                    # skip 4CAT added metadata and log files and only count dataset's actual items
+                    done += 1
 
         # delete temporary folder
         if is_folder:
@@ -1000,7 +1029,8 @@ class BasicProcessor(FourcatModule, BasicWorker, metaclass=abc.ABCMeta):
         """
         try:
             mapped_item = cls.map_item(item)
-        except (KeyError, IndexError) as e:
+        except (KeyError, IndexError, TypeError, AttributeError, ValueError) as e:
+            # Catch common exception in the map_item method itself.
             # Walk the traceback to find the deepest frame inside the
             # datasource's own map_item file, so the wrapped exception
             # points at the access that failed rather than this line.

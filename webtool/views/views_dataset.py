@@ -6,6 +6,7 @@ import csv
 import io
 import json_stream
 import mimetypes
+import re
 from pathlib import Path
 from flask import (Blueprint, current_app, render_template, request, redirect, send_from_directory, flash,
                    get_flashed_messages, url_for, stream_with_context, g)
@@ -288,12 +289,18 @@ def get_result_legacy(query_file):
     # Handle favicon relative requests that get caught by this broad route
     if query_file.endswith('/favicon.ico') or query_file == 'favicon.ico':
         return redirect(url_for('static', filename='img/favicon/favicon.ico'))
-
-    import re
+    elif query_file.endswith('/robots.txt') or query_file == 'robots.txt':
+        return redirect(url_for("misc.robots"))
+    elif query_file in ('sitemap.xml',):
+        # don't even warn these
+        return error(404, error="File not found.")
+    
     # Parse dataset key from query_file if possible
     possible_keys = re.findall(r"[abcdef0-9]{32}", query_file)
     if not possible_keys:
-        g.log.warning(f"Query file {query_file} does not seem to contain a dataset key - cannot serve file.")
+        # Result file names always contain the dataset key, so a path without
+        # one was never a result link.
+        g.log.warning(f"Query file {query_file} does not contain a dataset key (cannot serve file).")
         return error(404, error="This link format is no longer supported. Please use the updated link from the dataset page.")
     
     # if for whatever reason there are multiple hashes in the filename,
@@ -573,9 +580,7 @@ def show_result(key):
     datasources = g.modules.datasources
     datasource_expiration = g.config.get("datasources.expiration", {}).get(datasource, {})
     expires_datasource = False
-    can_unexpire = ((g.config.get("expire.allow_optout") and \
-                     datasource_expiration.get("allow_optout", True)) or datasource_expiration.get("allow_optout",
-                                                                                                   False)) \
+    can_unexpire = datasource_expiration.get("allow_optout", False) \
                    and (g.config.get("privileges.admin.can_manipulate_all_datasets") or dataset.is_accessible_by(current_user, "owner"))
 
     timestamp_expires = None
@@ -715,11 +720,6 @@ def keep_dataset(key):
     except DataSetException:
         return error(404, message="Dataset not found.")
 
-    if not g.config.get("expire.allow_optout"):
-        return render_template("error.html", title="Dataset cannot be kept",
-                               message="All datasets are scheduled for automatic deletion. This cannot be "
-                                       "overridden."), 403
-
     if not g.config.get("privileges.admin.can_manipulate_all_datasets") and not dataset.is_accessible_by(current_user, "owner"):
         return error(403, message="You cannot cancel deletion for this dataset.")
 
@@ -729,8 +729,7 @@ def keep_dataset(key):
         # cannot reset this
         datasource = dataset.parameters.get("datasource")
         datasource_expiration = g.config.get("datasources.expiration", {}).get(datasource, {})
-        if (datasource_expiration and not datasource_expiration.get("allow_optout")) or not g.config.get(
-                "expire.allow_optout"):
+        if datasource_expiration and not datasource_expiration.get("allow_optout"):
             return render_template("error.html", title="Dataset cannot be kept",
                                    message="All datasets of this data source (%s) are scheduled for automatic "
                                            "deletion. This cannot be overridden." % datasource), 403
