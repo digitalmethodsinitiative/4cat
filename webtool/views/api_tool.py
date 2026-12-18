@@ -348,7 +348,7 @@ def import_dataset():
 	pseudonymise_mode = request.args.get("pseudonymise", "none")
 
 	# data source identifiers cannot start with a number but some do (such as
-	# 9gag and 4chan) so sanitise those numbers to account for this...
+	# 9gag) so sanitise those numbers to account for this...
 	platform = platform.replace("1", "one").replace("2", "two").replace("3", "three").replace("4", "four") \
 		.replace("5", "five").replace("6", "six").replace("7", "seven").replace("8", "eight") \
 		.replace("9", "nine")

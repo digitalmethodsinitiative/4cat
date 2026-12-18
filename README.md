@@ -29,7 +29,6 @@ sources](https://github.com/digitalmethodsinitiative/4cat/wiki/How-to-make-a-dat
 using 4CAT's Python API. The following data sources are currently supported
 actively and can be used to collect data with 4CAT directly:
 
-* 4chan and 8kun
 * Bluesky
 * Telegram
 * TikTok (from a list of TikTok post URLs)
@@ -80,8 +79,6 @@ release, see [`docker/README.md`](docker/README.md) for the
 
 In depth instructions on both Docker installation and manual installation can be found [in our
 wiki](https://github.com/digitalmethodsinitiative/4cat/wiki/Installing-4CAT). A video walkthrough installing 4CAT via Docker can be found on [YouTube here](https://youtu.be/oWsB7bvNfOY).
-
-Currently scraping of 4chan, 8chan, and 8kun require additional steps; please see the wiki.
 
 Please check our
 [issues](https://github.com/digitalmethodsinitiative/4cat/issues) and create

@@ -51,13 +51,13 @@ processor_packages = {
 	"atproto>=0.0.58",  # search_bsky
 	"beautifulsoup4",  # url_titles, search_tiktok_urls, search_douban
 	"clarifai-grpc~=9.0",  # clarifai_api
-	"cssselect~=1.1.0",  # download_images_4chan, wikipedia_network
+	"cssselect~=1.1.0",  # wikipedia_network
 	"emoji>=2.12.1",  # rank_attribute
 	"gensim>=4.3.3, <4.4.0",  # similar_words, tf_idf, generate_embeddings, histwords
 	"google_api_python_client",  # perspective, youtube_metadata
 	"jieba",  # word-trees, tokenise
 	"jsonschema",  # llm_prompter
-	"lxml",  # download_images_4chan, wikipedia_network, url_titles
+	"lxml",  # wikipedia_network, url_titles
 	"nltk~=3.9.3",  # similar-words, word-trees, collocations, split_sentences, tokenise
 	"networkx>=3.0",  # networks/*
 	"numpy",  # image_wall, histwords, video_hasher, hash_similarity_network, aggregate_stats, tf_idf

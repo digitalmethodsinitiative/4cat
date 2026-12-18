@@ -29,13 +29,6 @@ class BasicHTTPScraper(BasicWorker, metaclass=abc.ABCMeta):
 		"""
 		super().__init__(logger=logger, manager=manager, job=job, modules=modules)
 		self.prefix = self.type.split("-")[0]
-		# Names were updated to be more consistent with the rest of the codebase, but we still need to support the old database
-		# TODO: update database.sql names and create migrate script, then remove this
-		self.prefix = {
-			"fourchan": "4chan",
-			"eightkun": "8kun",
-			"eightchan": "8chan",
-		}[self.prefix]
 
 		if not hasattr(logger, self.log_level):
 			self.log_level = "warning"

@@ -127,7 +127,7 @@ class Compatibility:
     type_prefixes: Optional[Iterable[str]] = None
     # Media types the processor accepts, e.g. {"video", "image", "audio", "text"}.
     media_types: Optional[Iterable[str]] = None
-    # Datasources the processor accepts, e.g. {"4chan", "reddit"}.
+    # Datasources the processor accepts, e.g. {"telegram", "tiktok"}.
     datasources: Optional[Iterable[str]] = None
     # Collectors types (a dataset whose type ends in -search or -import) 
     # Compare with top_dataset_only, which reads key_parent; the two cover nearly 

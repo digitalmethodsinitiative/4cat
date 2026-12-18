@@ -118,7 +118,8 @@ class DatasourceMetrics(BasicWorker):
             if not datasource:
                 continue
 
-            # Database IDs may be different from the Datasource ID (e.g. the datasource "4chan" became "fourchan" but the database ID remained "4chan")
+            # A local data source can name its database tables with a prefix
+            # other than its own ID
             database_db_id = datasource.prefix if hasattr(datasource, "prefix") else datasource_id
 
             is_local = True if hasattr(datasource, "is_local") and datasource.is_local else False
@@ -127,14 +128,7 @@ class DatasourceMetrics(BasicWorker):
             # Only update local datasources
             if is_local:
 
-                # Some translating..
-                settings_id = datasource_id
-                if datasource_id == "4chan":
-                    settings_id = "fourchan"
-                elif datasource_id == "8chan":
-                    settings_id = "eightchan"
-
-                boards = [b for b in self.config.get(settings_id + "-search.boards", [])]
+                boards = [b for b in self.config.get(datasource_id + "-search.boards", [])]
 
                 # If a datasource is static (so not updated) and it
                 # is already present in the metrics table, we don't
