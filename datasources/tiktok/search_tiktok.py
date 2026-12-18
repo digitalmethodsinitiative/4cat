@@ -8,8 +8,8 @@ from datetime import datetime, timezone
 from urllib.parse import urlparse, parse_qs
 
 from backend.lib.search import Search
-from common.lib.item_mapping import MappedItem
-from common.lib.helpers import normalize_url_encoding
+from common.lib.item_mapping import MappedItem, MissingMappedField
+from common.lib.helpers import readable_url, convert_to_int
 
 
 class SearchTikTok(Search):
@@ -80,8 +80,19 @@ class SearchTikTok(Search):
         thumbnail_url = [url for url in thumbnail_options if int(parse_qs(urlparse(url).query).get("x-expires", [now])[0]) >= now]
         thumbnail_url = thumbnail_url.pop() if thumbnail_url else ""
 
+        # AI labels. TikTok leaves both fields out when a post has no label.
+        # The creator's own label takes precedence on TikTok's post page
+        aigc_label_type = convert_to_int(post.get("aigcLabelType"), default=post.get("aigcLabelType", ""))
+        moderation_aigc_label_type = convert_to_int(post.get("moderationAigcLabelType"), default=post.get("moderationAigcLabelType", ""))
+        if aigc_label_type == 1:
+            ai_label = "Creator labeled as AI-generated"
+        elif aigc_label_type == 2 or moderation_aigc_label_type == 1:
+            ai_label = "Contains AI-generated media"
+        else:
+            ai_label = ""
+
         return MappedItem({
-            "collected_from_url": normalize_url_encoding(metadata.get("source_platform_url")) if metadata.get("source_platform_url") else "",
+            "collected_from_url": readable_url(metadata.get("source_platform_url")) if metadata.get("source_platform_url") else "",
             "id": post["id"],
             "thread_id": post["id"],
             "author": user_nickname,
@@ -100,11 +111,14 @@ class SearchTikTok(Search):
             "is_paid_partnership": "yes" if post.get("adAuthorization") else "no",
             "is_sensitive": "yes" if post.get("maskType") == 3 else "no",
             "is_photosensitive": "yes" if post.get("maskType") == 4 else "no",
-            "music_name": post["music"]["title"],
-            "music_id": post["music"]["id"],
-            "music_url": post["music"].get("playUrl", ""),
-            "music_thumbnail": post["music"].get("coverLarge", ""),
-            "music_author": post["music"].get("authorName", ""),
+            "ai_label": ai_label,
+            "aigc_label_type": aigc_label_type,
+            "moderation_aigc_label_type": moderation_aigc_label_type,
+            "music_name": post["music"]["title"] if post.get("music") else MissingMappedField(""),
+            "music_id": post["music"]["id"] if post.get("music") else MissingMappedField(""),
+            "music_url": post["music"].get("playUrl", "") if post.get("music") else MissingMappedField(""),
+            "music_thumbnail": post["music"].get("coverLarge", "") if post.get("music") else MissingMappedField(""),
+            "music_author": post["music"].get("authorName", "") if post.get("music") else MissingMappedField(""),
             "video_url": post["video"].get("downloadAddr", ""),
             "tiktok_url": "https://www.tiktok.com/@%s/video/%s" % (user_nickname, post["id"]),
             "thumbnail_url": thumbnail_url,

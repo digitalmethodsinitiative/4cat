@@ -1,6 +1,7 @@
 """
 Miscellaneous helper functions for the 4CAT backend
 """
+import unicodedata
 import subprocess
 import imagehash
 import hashlib
@@ -9,6 +10,7 @@ import datetime
 import smtplib
 import fnmatch
 import socket
+import html
 import oslex
 import copy
 import time
@@ -24,7 +26,7 @@ import io
 from pathlib import Path
 from collections.abc import MutableMapping
 from html.parser import HTMLParser
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import quote, unquote, urlparse, urlunparse
 from dateutil import parser as dateutil_parser
 from calendar import monthrange
 from packaging import version
@@ -223,7 +225,12 @@ def get_software_commit(worker=None):
             raise ValueError()
         repository = origin.stdout.decode("utf-8").strip()
         if repository.endswith(".git"):
+            # the actual git repository is here, but we usually want the web URL
             repository = repository[:-4]
+
+        if repository.endswith("/"):
+            # normalise trailing slashes; remove
+            repository = repository[:-1]
 
     except (subprocess.SubprocessError, IndexError, TypeError, ValueError, FileNotFoundError):
         return ("", "")
@@ -1242,89 +1249,133 @@ def url_to_hash(url, remove_scheme=True, remove_www=True):
     """
     Convert a URL to a hash. Allows removing scheme and www prefix before hashing.
     
-    :param url: URL to hash
+    :param str url: URL to hash. A URL that urlparse cannot read is hashed from its text, so
+    that it still gets an ID of its own; anything that is not text raises a TypeError
     :param remove_scheme: If True, removes the scheme from URL before hashing
     :param remove_www: If True, removes the www. prefix from URL before hashing
     :return: Hash of the URL
     """
-    parsed_url = urlparse(url.lower())
-    if parsed_url:
+    if not isinstance(url, str):
+        # a hash of e.g. None would be impossible to tell apart from the hash of a real URL
+        raise TypeError(f"url_to_hash() needs a URL as text, got {type(url).__name__}")
+
+    try:
+        parsed_url = urlparse(url.lower())
+    except ValueError:
+        # urlparse refuses some URLs (e.g. with a square bracket in the domain)
+        normalized_url = url.lower().strip("/")
+        if remove_scheme:
+            normalized_url = re.sub(r"^[a-z][a-z0-9+.\-]*://", "", normalized_url)
+        if remove_www:
+            scheme_match = re.match(r"^[a-z][a-z0-9+.\-]*://", normalized_url)
+            scheme = scheme_match.group() if scheme_match else ""
+            normalized_url = scheme + re.sub(r"^www\.", "", normalized_url[len(scheme):])
+    else:
+        # urlparse worked, use its output
         if remove_scheme:
             parsed_url = parsed_url._replace(scheme="")
         if remove_www:
             netloc = re.sub(r"^www\.", "", parsed_url.netloc)
             parsed_url = parsed_url._replace(netloc=netloc)
-        
+
         # Hash the normalized URL directly
         normalized_url = urlunparse(parsed_url).strip("/")
-    else:
-        # Unable to parse URL; use regex normalization
-        normalized_url = url.lower().strip("/")
-        if remove_scheme:
-            normalized_url = re.sub(r"^https?://", "", normalized_url)
-        if remove_www:
-            if not remove_scheme:
-                scheme_match = re.match(r"^https?://", normalized_url)
-                if scheme_match:
-                    scheme = scheme_match.group()
-                    temp_url = re.sub(r"^https?://", "", normalized_url)
-                    normalized_url = scheme + re.sub(r"^www\.", "", temp_url)
-            else:
-                normalized_url = re.sub(r"^www\.", "", normalized_url)
 
     return hashlib.blake2b(normalized_url.encode("utf-8"), digest_size=24).hexdigest()
 
-def normalize_url_encoding(url):
+# Characters that readable_url percent-encodes. First, those a URL
+# cannot contain as they are: control characters, the space, and
+# " < > ^ ` { | }. The backslash is left alone, because browsers read it as "/"
+# in the path of a web address. Second, characters that would be invisible or
+# look like a space, including those that change the direction of the text
+# around them, which RFC 3987 (sections 2.2 and 4.1) asks to keep encoded. They
+# are listed one by one rather than looked up in Python's Unicode tables, so
+# that the JavaScript copy of the function in Zeeschuimer gives exactly the
+# same result.
+URL_ENCODED_CHARACTERS = re.compile(
+    r'[\x00-\x20"<>^`{|}\x7f'
+    r'\u0080-\u00a0\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u08e2\u115f\u1160\u1680\u17b4\u17b5\u180b-\u180f'
+    r'\u2000-\u200b\u200e\u200f\u2028-\u202f\u205f-\u206f\u2800\u3000\u3164\ue000-\uf8ff\ufdd0-\ufdef\ufeff\uffa0'
+    r'\ufff0-\uffff]'
+)
+
+
+def readable_url(url):
     """
-    Normalize URL encoding for display and linking
+    Make a URL readable without changing where it leads
 
-    Takes a URL that may or may not already be percent-encoded and returns
-    a properly encoded version suitable for both display and use as a link.
-    Only query parameters and fragments are encoded; the scheme, domain, and
-    path remain human-readable.
+    Datasources give URLs that may be percent-encoded, not encoded, or partly
+    encoded. This shows encoded text as the characters themselves, where that
+    does not change the URL.
+    
+    Idea: lossless data (result should refer to exact same resource), readable
+    (for our users), clickable (for our UI), stable (if a URL gets mapped and 
+    saved, running the function on it again should not change it), doesn't throw
+    errors (safe for our mappers), and explainable.
+    
+    For the explainable, I followed the conversion from URI to IRI in RFC 3987, 
+    section 3.2 that browsers use to show URLs in their address bar.
 
-    Examples:
-        - "https://example.com/search?q=hello world" → "https://example.com/search?q=hello%20world"
-        - "https%3A//example.com/search%3Fq%3Dhello" → "https://example.com/search?q=hello"
-        - "https://example.com/search?q=hello%20world" → "https://example.com/search?q=hello%20world"
+    Zeeschuimer has a JavaScript copy of this function (`readable_url`
+    in js/lib.js), which should give exactly the same result.
 
-    :param str url: URL to normalize (may be encoded or not)
-    :return str: Properly encoded URL, or empty string if invalid
+    Where this differs from RFC 3987, section 3.2, and why:
+
+    - Encoded ASCII always stays encoded to prevent breaking links that carry 
+      a signature over their exact text.
+    - If a run of escapes has any invalid UTF-8 in it, the whole run stays
+      encoded; the RFC decodes the valid parts. This keeps text in other
+      encodings (e.g. Chinese in GBK) from showing as the wrong characters,
+      and it is what JavaScript's decodeURIComponent does.
+    - Use a fixed list of characters to keep encoded (see above), so that 
+      the JavaScript copy gives the same result. RFC has a more general rule.
+    - The RFC expects a URL that is already encoded. Ours may not be, so
+      characters a URL cannot contain (such as spaces) are encoded,
+      whitespace around the URL and tabs and line breaks in it are removed,
+      and a "%" that does not start an escape is left as it is.
+    - 4CAT must deal with external and uploaded data; some URLs have been
+      saved with the whole URL encoded, like "https%3A%2F%2Fsite.com%2F" instead
+      of "https://site.com/". Decode them first (more than once if they were 
+      encoded more than once), because otherwise they can be neither read nor opened.
+
+    See URL_ENCODED_CHARACTERS for the characters that are always percent-encoded, 
+    even if they are valid UTF-8 above.
+
+    :param str url:  URL to make readable
+    :return str:  The URL, decoded where that is safe; an empty string if `url` is empty
     """
-    from urllib.parse import unquote, urlencode, parse_qs
-
     if not url:
         return ""
 
-    try:
-        # Unquote the entire URL first to normalize
-        decoded_url = unquote(url)
-        # Parse the URL into components
-        parsed = urlparse(decoded_url)
+    url = str(url)
 
-        # Re-encode the query string properly
-        if parsed.query:
-            query_params = parse_qs(parsed.query, keep_blank_values=True)
-            # Flatten single-value lists and encode
-            encoded_query = urlencode({k: v[0] if len(v) == 1 else v for k, v in query_params.items()})
-            # Reconstruct URL with encoded query
-            result = urlunparse((
-                parsed.scheme,
-                parsed.netloc,
-                parsed.path,
-                parsed.params,
-                encoded_query,
-                parsed.fragment
-            ))
-        else:
-            result = decoded_url
+    # Some external URLs have been saved with the whole URL encoded: "https%3A%2F%2Fsite.com"
+    # instead of "https://site.com", sometimes more than once. Undo that first,
+    # one layer at a time. This only decodes plain characters such as : / ? = %;
+    # the rest is decoded further down. A working URL never starts with
+    # "https%3A", so other URLs are not affected.
+    while re.match(r"[\x00-\x20]*https?%(25)*3A", url, re.IGNORECASE):
+        url = re.sub(r"%[0-7][0-9A-Fa-f]", lambda match: unquote(match.group()), url)
 
-        return result
-    except (ValueError, AttributeError):
-        # If URL parsing fails, return the original URL
-        return url
+    # like a browser does with a pasted URL, ignore spaces and control
+    # characters around it, and tabs and line breaks inside it
+    url = re.sub(r"^[\x00-\x20]+|[\x00-\x20]+$", "", url)
+    url = re.sub(r"[\t\n\r]", "", url)
 
-def url_to_filename(url, staging_area=None, default_name="file", default_ext=".png", max_bytes=255, existing_filenames=None):
+    # decode each run of escapes for bytes outside ASCII, if it is valid UTF-8
+    def decode(match):
+        try:
+            return unquote(match.group(), errors="strict")
+        except UnicodeDecodeError:
+            return match.group()
+
+    url = re.sub(r"(?:%[89A-Fa-f][0-9A-Fa-f])+", decode, url)
+
+    # encode what a URL cannot contain as it is, and what would be invisible
+    return URL_ENCODED_CHARACTERS.sub(lambda match: quote(match.group(), safe=""), url)
+
+def url_to_filename(url, staging_area=None, default_name="file", default_ext=".png", max_bytes=255,
+                    existing_filenames_folded=None, next_suffix=None):
         """
         Determine filenames for saved files
 
@@ -1344,8 +1395,9 @@ def url_to_filename(url, staging_area=None, default_name="file", default_ext=".p
         :param str default_ext:  Default extension to use if no filename can be
         extracted from the URL
         :param int max_bytes:  Maximum number of bytes for the filename
-        :param set existing_filenames:  Set of existing filenames to avoid
-        collisions with (in addition to those in the staging area, if provided).
+        :param set existing_filenames_folded:  Set of existing filenames to
+        avoid collisions with (in addition to those in the staging area, if
+        provided), each one put through `fold_filename` first.
         :return str:  Suitable file name
         """
         clean_filename = url.split("/")[-1].split("?")[0].split("#")[0]
@@ -1357,30 +1409,154 @@ def url_to_filename(url, staging_area=None, default_name="file", default_ext=".p
         # remove some problematic characters
         base_filename = re.sub(r"[:~]", "", base_filename)
 
-        if existing_filenames is None:
-            existing_filenames = set()
-        if type(existing_filenames) is not set:
-            # Could force set() here, but likely would be forcing in a loop
-            raise TypeError("existing_filenames must be a set")
+        return deduplicate_filename(base_filename, staging_area=staging_area, max_bytes=max_bytes,
+                                    existing_filenames_folded=existing_filenames_folded,
+                                    fallback_name=default_name, fallback_ext=default_ext,
+                                    next_suffix=next_suffix)
 
-        # Split base filename into name and extension
-        if '.' in base_filename:
-            name_part, ext_part = base_filename.rsplit('.', 1)
-            ext_part = '.' + ext_part
-        else:
-            name_part = base_filename
-            ext_part = ''
 
-        # Truncate base filename if it exceeds max_bytes
-        if len(base_filename.encode('utf-8')) > max_bytes:
-            # Reserve space for extension
+WINDOWS_FORBIDS_IN_A_FILENAME = re.compile(r'[:?*"<>|\\/\x00-\x1f]')
+
+
+def filename_to_prefix(filename, fallback="file") -> str:
+    """
+    Turn a file's name into the start of a name for a file made from it
+
+    A processor that writes a file per item of another archive - frames out of
+    a video, audio out of a video - names what it writes after what it read, so
+    the two can be told apart by eye. It starts from a file name and has to end
+    up with one, so three things are seen to here:
+
+    - Characters Windows does not allow are replaced, because a file whose name
+      holds one of them cannot be written there at all. Control characters go
+      too.
+    - The dot before the extension becomes an underscore, so the name built
+      from it does not read as though it had two extensions: `clip.mp4` gives
+      `clip_mp4`, and `clip_mp4_frame_1.jpeg` has one extension rather than
+      looking like it has two. Only that last dot changes, so `my.video.mp4`
+      and `my_video.mp4` do not turn into one name.
+    - Dots and spaces at either end are dropped. Windows drops a dot at the
+      end, and a name starting with one is hidden from the researcher who
+      unpacks the archive.
+
+    Two names can still come out of this the same. For example, a video called.
+    `a.mp4` and a video with no extension called `a_mp4` both give `a_mp4`. Use
+    `UniqueFilenames.reserve_prefix` to get a unique version of those, which calls 
+    this and reserves what it returns.
+
+    :param str filename:  Name of the file the new one is made from
+    :param str fallback:  Name to fall back on when nothing usable is left,
+      as for a name that is nothing but dots
+    :return str:  Name to build another file's name out of
+    """
+    name = WINDOWS_FORBIDS_IN_A_FILENAME.sub("_", filename)
+    stem, _, extension = name.rpartition(".")
+    if stem and extension:
+        name = f"{stem}_{extension}"
+
+    return name.strip(". ") or fallback
+
+
+def fold_filename(filename) -> str:
+    """
+    Reduce a file name to what a file system may see as one name
+
+    Two names that reduce to the same text are two files on a Linux server and
+    one file on a Windows or macOS machine, so an archive holding both unpacks
+    short there, with no warning and no way for the server to have noticed.
+    Reducing both names and comparing those catches it while the archive is
+    still being written.
+
+    What is reduced, and why each one:
+
+    - Upper and lower case, because Windows and macOS do not tell them apart.
+      `casefold` rather than `lower`, which also makes `straße` and `STRASSE`
+      one name here.
+    - An accented letter written as one character, or as the plain letter
+      followed by a combining accent. macOS stores the second spelling and
+      treats both as one name, so `café` is one file there however it was
+      typed. Those two spellings cannot be told apart by eye, which is why
+      the tests for them write the characters out as escapes.
+    - Dots and spaces at the end of the name, because Windows drops them, so
+      `clip.` and `clip` are one name there.
+
+    The result is for comparing only. Never write a file under it: it is not
+    the name anybody asked for.
+
+    :param str filename:  Name to reduce
+    :return str:  The reduced name
+    """
+    # case first, then the accents, because folding the case of a decomposed
+    # letter leaves it decomposed
+    return unicodedata.normalize("NFC", filename.casefold()).rstrip(". ")
+
+
+def deduplicate_filename(filename, staging_area=None, existing_filenames_folded=None, max_bytes=255,
+                         fallback_name="file", fallback_ext="", has_extension=True,
+                         next_suffix=None) -> str:
+    """
+    Make a filename unique within a directory
+
+    Returns `filename` unchanged if nothing has it yet, else the same name with
+    `-1`, `-2`, ... appended before the extension, truncating the name if the
+    result would exceed `max_bytes`. Takes a filename rather than a URL, so it
+    also serves names that are not derived from one - an audio file named after
+    its video, a folder of video frames - and names without an extension.
+
+    :param str filename:  The name to use if it is free
+    :param Path staging_area:  Directory to check for a file of this name; if
+      None, only `existing_filenames` is consulted
+    :param existing_filenames_folded:  Names already taken, each one put
+      through `fold_filename` first. A set, or a dict keyed by those names.
+      The caller holds and folds it; folding it here would mean redoing
+      every name on every call. `UniqueFilenames` keeps this track as it hands
+      names out.
+    :param int max_bytes:  Maximum number of bytes for the filename
+    :param str fallback_name:  Name to fall back on in the extreme case of an
+      extension that does not itself fit within `max_bytes`
+    :param str fallback_ext:  Extension to use in that same case
+    :param bool has_extension:  Whether the last dot in `filename` starts an
+      extension. Set it to False for a name that is all one piece, such as the
+      prefix built out of another file's name; avoids `my.video_mp4` read as
+      a name `my` with an extension `.video_mp4`.
+    :param dict next_suffix:  Next index to use for a name that has been used 
+      before, keyed by the folded name. If None, always start from 1. Avoids
+      starting from 1 every time.
+    :return str:  A name nothing else has
+    """
+    if existing_filenames_folded is None:
+        existing_filenames_folded = set()
+    if not isinstance(existing_filenames_folded, (set, frozenset, dict)):
+        # ensure passing something for membership checks
+        raise TypeError("existing_filenames_folded must be a set or a dict")
+
+    if not fold_filename(filename):
+        # a name of nothing but dots and spaces, which could strip to
+        # nothing at all. Names like this can come out of uploaded archives
+        filename = fallback_name + fallback_ext
+
+    # Split base filename into name and extension
+    if has_extension and '.' in filename:
+        name_part, ext_part = filename.rsplit('.', 1)
+        ext_part = '.' + ext_part
+    else:
+        name_part = filename
+        ext_part = ''
+
+    # Truncate base filename if it exceeds max_bytes
+    if len(filename.encode('utf-8')) > max_bytes:
+        # Reserve space for extension
+        available_bytes = max_bytes - len(ext_part.encode('utf-8'))
+        if available_bytes <= 0:
+            # If extension is too long, use minimal name
+            name_part = fallback_name
+            ext_part = fallback_ext
             available_bytes = max_bytes - len(ext_part.encode('utf-8'))
-            if available_bytes <= 0:
-                # If extension is too long, use minimal name
-                name_part = default_name
-                ext_part = default_ext
-                available_bytes = max_bytes - len(ext_part.encode('utf-8'))
-            
+
+        if available_bytes <= 0:
+            # No room for a name at all
+            name_part = "f"
+        else:
             # Truncate name part to fit
             name_bytes = name_part.encode('utf-8')
             if len(name_bytes) > available_bytes:
@@ -1388,47 +1564,216 @@ def url_to_filename(url, staging_area=None, default_name="file", default_ext=".p
                 while len(name_bytes) > available_bytes:
                     name_part = name_part[:-1]
                     name_bytes = name_part.encode('utf-8')
-            
-            base_filename = name_part + ext_part
 
-        filename = base_filename
+        filename = name_part + ext_part
 
-        if staging_area or existing_filenames:
-            # Ensure the filename is unique in the staging area
-            file_index = 1
+    if staging_area or existing_filenames_folded:
+        # Ensure the filename is unique in the staging area
+        base_key = fold_filename(name_part + ext_part)
+        # Use next_suffix to avoid starting from 1 every time for names that have been used before
+        file_index = 1 if next_suffix is None else next_suffix.get(base_key, 1)
 
-            file_path = staging_area.joinpath(filename) if staging_area else None
-            
-            # Loop while collision in-memory OR on disk (if staging_area given)
-            while (filename in existing_filenames) or (staging_area and file_path.exists()):
-                # Calculate space needed for index suffix
-                index_suffix = f"-{file_index}"
-                
-                # Check if filename with index would exceed max_bytes
-                test_filename = name_part + index_suffix + ext_part
-                if len(test_filename.encode('utf-8')) > max_bytes:
-                    # Need to truncate name_part to make room for index
-                    available_bytes = max_bytes - len((index_suffix + ext_part).encode('utf-8'))
-                    if available_bytes <= 0:
-                        # Extreme case - use minimal name
-                        truncated_name = "f"
-                    else:
-                        # Truncate name_part to fit
-                        truncated_name = name_part
-                        name_bytes = truncated_name.encode('utf-8')
-                        while len(name_bytes) > available_bytes:
-                            truncated_name = truncated_name[:-1]
-                            name_bytes = truncated_name.encode('utf-8')
-                    
-                    filename = truncated_name + index_suffix + ext_part
+        file_path = staging_area.joinpath(filename) if staging_area else None
+
+        # Loop while collision in-memory OR on disk (if staging_area given)
+        while (fold_filename(filename) in existing_filenames_folded) \
+                or (staging_area and file_path.exists()):
+            # Calculate space needed for index suffix
+            index_suffix = f"-{file_index}"
+
+            # Check if filename with index would exceed max_bytes
+            test_filename = name_part + index_suffix + ext_part
+            if len(test_filename.encode('utf-8')) > max_bytes:
+                # Need to truncate name_part to make room for index
+                available_bytes = max_bytes - len((index_suffix + ext_part).encode('utf-8'))
+                if available_bytes <= 0:
+                    # Extreme case - use minimal name
+                    truncated_name = "f"
                 else:
-                    filename = test_filename
-                
-                file_index += 1
-                if staging_area:
-                    file_path = staging_area.joinpath(filename)
+                    # Truncate name_part to fit
+                    truncated_name = name_part
+                    name_bytes = truncated_name.encode('utf-8')
+                    while len(name_bytes) > available_bytes:
+                        truncated_name = truncated_name[:-1]
+                        name_bytes = truncated_name.encode('utf-8')
 
+                filename = truncated_name + index_suffix + ext_part
+            else:
+                filename = test_filename
+
+            file_index += 1
+            if staging_area:
+                file_path = staging_area.joinpath(filename)
+
+        if next_suffix is not None and file_index > 1:
+            # Only store a name that something else already had 
+            # Note: `UniqueFilenames.replace` doesn't call this, so we could skip a number
+            next_suffix[base_key] = file_index
+
+    return filename
+
+
+class UniqueFilenames:
+    """
+    Hands out names that nothing else in a directory has taken
+
+    Processors that write a file per item have to make sure two items cannot
+    claim the same name, or the second write destroys the first file and
+    whatever the archive's metadata said about it. Doing that by hand means
+    passing a set of names around *and* remembering to add to it, and
+    forgetting either is the bug. This keeps the two together: every name it
+    returns is recorded as taken.
+
+    Files already in the directory are taken too: it is read on construction,
+    and every name handed out afterwards is checked against it as well. That
+    second check is what catches a file written by something that never asked
+    for a name - yt-dlp naming its own download, a video copied out of an
+    earlier archive.
+
+    A name is free only if no name taken already reduces to the same text, as
+    `fold_filename` reduces it. Without that, an archive could be given both
+    `A.mp4` and `a.mp4` on a Linux server and lose one of them when a
+    researcher unpacks it on their own machine. Names are handed out as they
+    came and only compared reduced.
+
+    Record a name with `reserve`, `reserve_for_url`, `reserve_prefix` or
+    `claim`, never by adding to `taken` directly.
+
+    A name that has been reserved but not yet written exists only in this
+    object, so reserve a name before writing to it rather than relying on the
+    file being there.
+    """
+
+    def __init__(self, directory=None):
+        """
+        :param Path directory:  Directory the names are for. Files already in
+          it count as taken. May be None for a directory that does not exist
+          yet or when only this run's names matter.
+        """
+        self.directory = directory
+        # each reduced name, and the names handed out that reduce to it:
+        # `A.mp4` and `a.mp4` reduce to one text and are two names. A name is
+        # free when nothing reduces to it, and giving one up only frees its
+        # text once it was the last name holding it.
+        self.taken = {}
+        # track suffixes to avoid starting from 1 every time
+        self.next_suffix = {}
+        if directory is not None and directory.is_dir():
+            for item in directory.iterdir():
+                self._remember(item.name)
+
+    def reserve(self, filename, **kwargs) -> str:
+        """
+        Reserve a name, adding `-1`, `-2`, ... if it is taken
+
+        :param str filename:  The name to use if it is free. May be a plain
+          name without an extension, e.g. for a folder.
+        :param kwargs:  Passed on to `deduplicate_filename`
+        :return str:  The name reserved, which is `filename` if it was free
+        """
+        filename = deduplicate_filename(filename, staging_area=self.directory,
+                                        existing_filenames_folded=self.taken,
+                                        next_suffix=self.next_suffix, **kwargs)
+        self._remember(filename)
         return filename
+
+    def reserve_for_url(self, url, **kwargs) -> str:
+        """
+        Reserve a name derived from a URL
+
+        :param str url:  URL the file is downloaded from
+        :param kwargs:  Passed on to `url_to_filename`, e.g. `default_ext`
+        :return str:  The name reserved
+        """
+        filename = url_to_filename(url, staging_area=self.directory,
+                                   existing_filenames_folded=self.taken,
+                                   next_suffix=self.next_suffix, **kwargs)
+        self._remember(filename)
+        return filename
+
+    def reserve_prefix(self, filename, adds="", **kwargs) -> str:
+        """
+        Reserve the start of a name for the files made out of `filename`
+
+        For a processor that writes a file per item of another archive and
+        names what it writes after what it read (e.g. frames out of a video).
+        `filename_to_prefix` turns the source file's name into a name to build
+        on and reserves it here to keep source files colliding.
+
+        Returns a whole name rather than a name and an extension and reserves 
+        room for the extension and whatever the caller puts after it to be
+        within `max_bytes`.
+
+        :param str filename:  Name of the file the new ones are made from
+        :param str adds:  What the caller puts after the name it gets back,
+          e.g. `"_frame_0000001.jpeg"`
+        :param kwargs:  Passed on to `deduplicate_filename`
+        :return str:  The name reserved
+        """
+        max_bytes = kwargs.pop("max_bytes", 255) - len(adds.encode("utf-8"))
+        return self.reserve(filename_to_prefix(filename), has_extension=False,
+                            max_bytes=max_bytes, **kwargs)
+
+    def claim(self, filename) -> None:
+        """
+        Record a name that something else chose as taken
+
+        Not everything writing into the directory asks first: yt-dlp names its
+        own downloads, and a file copied out of an earlier archive keeps the
+        name it had there. Telling this about those names keeps them from being
+        handed out again.
+
+        :param str filename:  Name to record as taken
+        """
+        self._remember(filename)
+
+    def _remember(self, filename) -> None:
+        """
+        Record a name as taken, if it is not recorded already
+
+        A name recorded twice would have to be given up twice, and callers do
+        record one twice: yt-dlp reports a file once per postprocessor that
+        runs on it.
+
+        :param str filename:  Name to record
+        """
+        holders = self.taken.setdefault(fold_filename(filename), [])
+        if filename not in holders:
+            holders.append(filename)
+
+    def _release(self, filename) -> None:
+        """
+        Give up a name recorded as taken, if it was recorded here
+
+        A name this does not know is ignored: its reduced form belongs to
+        whichever name does hold it, which is why the names are kept and not
+        only counted.
+
+        :param str filename:  Name to give up
+        """
+        holders = self.taken.get(fold_filename(filename), [])
+        if filename not in holders:
+            return
+
+        holders.remove(filename)
+        if not holders:
+            del self.taken[fold_filename(filename)]
+
+    def replace(self, current, filename, **kwargs) -> str:
+        """
+        Give up a reserved name and reserve another instead
+
+        For a file that has to be renamed after it was written, e.g. because
+        its extension turned out to be wrong. Frees `current` for anything
+        else, so the name is not left blocked.
+
+        :param str current:  Name to give up
+        :param str filename:  Name to use instead, if it is free
+        :param kwargs:  Passed on to `deduplicate_filename`
+        :return str:  The name reserved
+        """
+        self._release(current)
+        return self.reserve(filename, **kwargs)
 
 
 def split_urls(url_string, allowed_schemes=None):
@@ -1444,6 +1789,11 @@ def split_urls(url_string, allowed_schemes=None):
     """
     if allowed_schemes is None:
         allowed_schemes = ('http://', 'https://', 'ftp://', 'ftps://')
+    elif isinstance(allowed_schemes, str):
+        # a single scheme may be given as text; the check below needs a tuple of schemes
+        allowed_schemes = (allowed_schemes,)
+    # compare schemes in lower case; URLs are case sensitive though
+    allowed_schemes = tuple(scheme.lower() for scheme in allowed_schemes)
     potential_urls = []
     # Split the text by \n
     for line in url_string.split('\n'):
@@ -1453,7 +1803,7 @@ def split_urls(url_string, allowed_schemes=None):
         for part in parts:
             # Spaces before a scheme still mean a new URL starts (e.g. "url1, url2"). Other spaces are left
             # alone, as a URL may contain them if it was not encoded (e.g. "https://example.com/?q=a, b")
-            if part.lstrip().startswith(allowed_schemes):  # Other schemes exist
+            if part.lstrip().lower().startswith(allowed_schemes):  # Other schemes exist
                 # New URL start detected
                 if recombined_url:
                     # Already have a URL, add to list
@@ -1516,6 +1866,122 @@ def urls_in_text(text):
 
     # the same URL can occur more than once
     return list(dict.fromkeys(urls))
+
+
+def is_web_url(url):
+    """
+    Check whether a URL is a web address, starting with http:// or https://
+
+    Only web addresses are safe to link to: a link to a URL such as
+    javascript:alert(1) runs code when it is clicked.
+
+    :param url:  URL to check; anything else is turned into text first
+    :return bool:  Whether the URL is a web address
+    """
+    return bool(re.match(r"https?://", str(url), re.IGNORECASE))
+
+
+def link_urls_in_text(text, max_length=0, line_breaks=False, other_links=None, new_tab=False):
+    """
+    Turn the URLs in a text into links, as safe HTML
+
+    The text is taken as plain text: all of it is escaped, so HTML in it is
+    shown as it is written instead of being used. Each web address (http://
+    or https://) that `urls_in_text` finds becomes a link to the URL exactly
+    as it is written, with the URL in readable form (see `readable_url`) as
+    the link text. Other kinds of URLs, such as javascript://, stay text.
+
+    Other things can become links too, such as hashtags and @-mentions: for
+    each kind, `other_links` gives a regular expression that finds them and
+    a function that gives the URL for what was found.
+
+    The text is gone through once, from start to end, and where two of the
+    URLs start at the same place, the longer one becomes the link. That way,
+    a URL that is the start of another one (https://x.com/someone and
+    https://x.com/someone/status/123) does not break the other one's link,
+    and a # or @ in a URL does not become a link of its own.
+
+    :param text:  Text to add links to; anything else is turned into text first
+    :param int max_length:  Shorten URLs in link texts that are longer than
+    this, keeping their start and end; 0 to never shorten them
+    :param bool line_breaks:  Show the line breaks in the text as `<br>`
+    :param dict other_links:  Other things to turn into links, as
+    `{regular expression: function}`, e.g. `{r"(?<!\\w)#\\w+": lambda tag:
+    "https://x.com/hashtag/" + tag[1:]}`
+    :param bool new_tab:  Make the links open in a new tab
+    :return str:  HTML
+    """
+    text = str(text)
+    target = ' target="_blank"' if new_tab else ""
+
+    # one pattern for everything that becomes a link, with each kind in a
+    # group of its own; None marks the group for URLs
+    patterns = []
+    url_for = []
+    urls = [url for url in urls_in_text(text) if is_web_url(url)]
+    if urls:
+        # with the longest URLs first, the longest one wins where several start at the same place
+        patterns.append("|".join(re.escape(url) for url in sorted(urls, key=len, reverse=True)))
+        url_for.append(None)
+
+    for pattern, make_url in (other_links or {}).items():
+        patterns.append(pattern)
+        url_for.append(make_url)
+
+    parts = []
+    position = 0
+    if patterns:
+        link_pattern = re.compile("|".join(f"(?P<kind{index}>{pattern})" for index, pattern in enumerate(patterns)))
+        for match in link_pattern.finditer(text):
+            found = match.group()
+            kind = next(index for index in range(len(patterns)) if match.group(f"kind{index}") is not None)
+            if url_for[kind] is None:
+                url = found
+                link_text = readable_url(found)
+                if max_length:
+                    link_text = ellipsiate(link_text, max_length, inside=True, ellipsis_str="[…]")
+            else:
+                url = url_for[kind](found)
+                link_text = found
+
+            parts.append(html.escape(text[position:match.start()]))
+            parts.append(f'<a href="{html.escape(url)}" rel="external"{target}>{html.escape(link_text)}</a>')
+            position = match.end()
+
+    parts.append(html.escape(text[position:]))
+    result = "".join(parts)
+
+    # links never contain line breaks, so these are all in the text between them
+    return result.replace("\n", "<br>\n") if line_breaks else result
+
+
+def link_urls_in_html(html_text, other_links=None, new_tab=False):
+    """
+    Turn the URLs in the text of safe HTML into links
+
+    Works like `link_urls_in_text`, for HTML that is safe already, such as
+    Markdown turned into HTML with the HTML in it escaped. Only the text
+    between the tags changes, and not the text of links it already has.
+
+    :param str html_text:  Safe HTML
+    :param dict other_links:  Other things to turn into links, as for `link_urls_in_text`
+    :param bool new_tab:  Make the new links open in a new tab
+    :return str:  HTML
+    """
+    # every odd part is a tag, every even part the text between tags
+    parts = re.split(r"(<[^>]*>)", str(html_text))
+    in_link = False
+    for index, part in enumerate(parts):
+        if index % 2:
+            if re.match(r"<a[\s>]", part, re.IGNORECASE):
+                in_link = True
+            elif re.match(r"</a\s*>", part, re.IGNORECASE):
+                in_link = False
+        elif part and not in_link:
+            # the text is escaped already; link_urls_in_text escapes it again
+            parts[index] = link_urls_in_text(html.unescape(part), other_links=other_links, new_tab=new_tab)
+
+    return "".join(parts)
 
 
 def holds_only_urls(text, urls):
