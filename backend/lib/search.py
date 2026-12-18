@@ -37,20 +37,10 @@ class Search(BasicProcessor, ABC):
 	#: are easily violated.
 	max_workers = 1
 
-	#: This attribute is only used by search workers that collect data from a
-	#: local database, to determine the name of the table to collect the data
-	#: from. If this is `4chan`, for example, items are read from
-	#: `posts_4chan`.
-	prefix = ""
-
 	#: Extra HTTP headers to send when downloading this platform's images and
 	#: videos, e.g. a Referer for platforms that refuse requests that seem to
 	#: come from another website
 	media_request_headers = {}
-
-	# Columns to return in csv
-	# Mandatory columns: ['thread_id', 'body', 'subject', 'timestamp']
-	return_cols = ['thread_id', 'body', 'subject', 'timestamp']
 
 	import_error_count = 0
 	import_warning_count = 0

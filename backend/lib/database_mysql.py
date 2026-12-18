@@ -9,9 +9,9 @@ class MySQLDatabase:
 	Simple database handler for MySQL connections
 
 	4CAT uses PostgreSQL for its database - this MySQL class is available as a
-	convenience for data sources that wish to use the Sphinx full-text search
-	engine via SphinxQL. As such, only methods needed for that (i.e.
-	`fetchall()`) are implemented.
+	convenience for data sources that read from a MySQL database, such as the
+	DMI-TCAT extension. Only the methods those need (e.g. `fetchall()`) are
+	implemented.
 	"""
 	cursor = None
 	log = None

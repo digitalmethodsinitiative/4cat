@@ -141,9 +141,9 @@ class Job:
 		:param int claim_after:  Timestamp after which job may be claimed. This
 		is overridden by `delay`.
 		:param bool increment_attempts:  Whether to count this as a failed
-		attempt. True for soft failures/retries (the default, matching the
-		retry-budget logic in e.g. scraper.py); False for a deliberate re-queue
-		such as a manual retry, which is not itself a failure.
+		attempt. True for soft failures/retries (the default); False for a
+		deliberate re-queue such as a manual retry, which is not itself a
+		failure.
 		"""
 		update = {"timestamp_claimed": 0}
 		if increment_attempts:

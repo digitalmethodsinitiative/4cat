@@ -20,7 +20,7 @@
     - Contains various helper methods and classes.
     - See `backend/database.sql` for the database definition.
     - `backend/workers/`: Built-in system workers (API handler, dataset cancellation, update checker, cleanup, metrics, extension management, etc.).
-    - `backend/lib/`: Core backend classes—`worker.py` (BasicWorker), `processor.py` (BasicProcessor), `search.py` (Search), `manager.py` (WorkerManager), `preset.py`, `scraper.py`, `proxied_requests.py`.
+    - `backend/lib/`: Core backend classes—`worker.py` (BasicWorker), `processor.py` (BasicProcessor), `search.py` (Search), `manager.py` (WorkerManager), `preset.py`, `proxied_requests.py`.
   - `webtool/`: Python Flask, Jinja2, and JS front-end. This:
     - Defines the Web interface components and functionality.
     - Handles API requests to the backend.
