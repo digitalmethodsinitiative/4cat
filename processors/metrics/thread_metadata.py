@@ -51,6 +51,7 @@ class ThreadMetadata(BasicProcessor):
                     "author": "",
                     "last_post": 0,
                     "count": 0,
+                    "count_without_timestamp": 0,
                 }
 
             if post.get("subject"):
@@ -59,6 +60,8 @@ class ThreadMetadata(BasicProcessor):
             if post["id"] == post["thread_id"]:
                 threads[post["thread_id"]]["author"] = post.get("author", "")
                 threads[post["thread_id"]]["op_body"] = post.get("body", "")
+
+            threads[post["thread_id"]]["count"] += 1
 
             try:
                 timestamp = int(
@@ -75,10 +78,10 @@ class ThreadMetadata(BasicProcessor):
                 threads[post["thread_id"]]["last_post"] = max(
                     timestamp, threads[post["thread_id"]]["last_post"]
                 )
-                threads[post["thread_id"]]["count"] += 1
 
             except (ValueError, TypeError):
                 no_timestamp += 1
+                threads[post["thread_id"]]["count_without_timestamp"] += 1
 
             progress += 1
             if progress % 500 == 0:
@@ -106,6 +109,7 @@ class ThreadMetadata(BasicProcessor):
                 "author": threads[thread_id]["author"],
                 "op_body": threads[thread_id]["op_body"],
                 "num_posts": threads[thread_id]["count"],
+                "num_posts_without_timestamp": threads[thread_id]["count_without_timestamp"],
                 **(
                     {
                         "thread_age": (
@@ -129,7 +133,8 @@ class ThreadMetadata(BasicProcessor):
         if no_timestamp:
             self.dataset.update_status(
                 f"{no_timestamp:,} items did not have a valid timestamp and were not included "
-                f"in time-related statistics (e.g. first/last item)",
+                "in time-related statistics (e.g. first/last item). The num_posts_without_timestamp "
+                "column shows which threads they belong to.",
                 is_final=True,
             )
 
