@@ -67,8 +67,10 @@ class ThreadMetadata(BasicProcessor):
                     ).timestamp()
                 )
 
-                threads[post["thread_id"]]["first_post"] = min(
-                    timestamp, threads[post["thread_id"]]["first_post"]
+                # first_post is 0 until the thread's first timestamp is seen
+                first_post = threads[post["thread_id"]]["first_post"]
+                threads[post["thread_id"]]["first_post"] = (
+                    min(timestamp, first_post) if first_post else timestamp
                 )
                 threads[post["thread_id"]]["last_post"] = max(
                     timestamp, threads[post["thread_id"]]["last_post"]
