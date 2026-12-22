@@ -847,6 +847,75 @@ def test_remove_sensitive_parameters(mock_dataset):
     assert "amount" not in deleted
 
 
+def test_retry_of_finished_dataset_cleans_next(monkeypatch):
+    """
+    If a worker crashes after finishing its dataset, the retry should still
+    remove sensitive values from the `next` chain before closing the job.
+    """
+    from backend.lib import processor
+
+    class Finished(processor.BasicProcessor):
+        type = "finished-test"
+
+        def process(self):
+            raise AssertionError("a finished dataset should not be processed again")
+
+    dataset = MagicMock()
+    dataset.data = {}
+    dataset.parameters = {}
+    dataset.is_finished.return_value = True
+    for name in ("DataSet", "User", "ConfigWrapper", "get_software_commit"):
+        monkeypatch.setattr(processor, name, MagicMock(return_value=dataset if name == "DataSet" else MagicMock()))
+
+    worker = Finished.__new__(Finished)
+    worker.log, worker.db, worker.modules, worker.config, worker.job = (MagicMock() for _ in range(5))
+    worker.interrupted = False
+    worker.source_dataset = None
+
+    worker.work()
+
+    dataset.remove_sensitive_parameters_from_next.assert_called_once()
+    worker.job.finish.assert_called_once()
+
+
+def test_search_does_not_log_credentials():
+    """
+    Search workers log the parameters they run with. That log line should not
+    contain credentials: not the values of sensitive options, not Telegram's
+    `api_` options, and not the API keys of queued follow-up processors.
+    """
+    from backend.lib.search import Search
+
+    class LoggingSearch(Search):
+        type = "logging-test-search"
+
+        @classmethod
+        def get_options(cls, parent_dataset=None, config=None):
+            return {"query": {}, "password": {"sensitive": True}, "api_hash": {}}
+
+        def get_items(self, query):
+            return None
+
+    worker = LoggingSearch.__new__(LoggingSearch)
+    worker.log = MagicMock()
+    worker.config = MagicMock()
+    worker.dataset = MagicMock()
+    worker.parameters = {
+        "query": "visible",
+        "password": "SECRET",
+        "api_hash": "SECRET",
+        "next": [{"type": "audio-to-text", "parameters": {"api_key": "SECRET"}}],
+    }
+
+    worker.process()
+
+    logged = worker.log.info.call_args[0][0]
+    assert "visible" in logged
+    assert "SECRET" not in logged
+    # the worker itself still needs these values
+    assert worker.parameters["password"] == "SECRET" and worker.parameters["next"]
+
+
 def test_dataset_finish_raises_on_double_finish(mock_dataset):
     """
     Regression guard for common/lib/dataset.py:986.

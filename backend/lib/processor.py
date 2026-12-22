@@ -301,6 +301,8 @@ class BasicProcessor(FourcatModule, BasicWorker, metaclass=abc.ABCMeta):
             # dataset already finished, job shouldn't be open anymore
             self.log.warning("Job %s/%s was queued for a dataset already marked as finished, deleting..." % (
             self.job.data["jobtype"], self.job.data["remote_id"]))
+            # a crash after finishing can leave sensitive values in `next`
+            self.dataset.remove_sensitive_parameters_from_next(config=self.config)
             self.job.finish()
 
     def after_process(self):
