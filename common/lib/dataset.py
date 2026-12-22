@@ -1933,9 +1933,7 @@ class DataSet(FourcatModule):
         This is used for values such as API keys, which should spend as little
         time in the database as possible. This method deletes those values
         from the stored parameters. It is called as soon as a dataset starts
-        running (the worker keeps the values in memory for the run), and
-        periodically for datasets that were created but never picked up by a
-        worker.
+        running (the worker keeps the values in memory for the run).
 
         :param config:  Configuration reader, used to determine the worker's
           options. Which options exist (and which are sensitive) can depend on
@@ -1944,9 +1942,8 @@ class DataSet(FourcatModule):
         # check the options of both the processor that created this dataset
         # and the processor matching its current type. These can differ after
         # adopt_type() has rewritten the type. get_own_processor is purely
-        # defensive: the record is scrubbed before a type is ever adopted, and
-        # the periodic cleanup only sees datasets that never ran - but this
-        # keeps the check correct for future callers.
+        # defensive: the record is scrubbed before a type is ever adopted, but
+        # this keeps the check correct for future callers.
         for worker in {self.get_producer_processor(), self.get_own_processor()}:
             if not worker:
                 continue
