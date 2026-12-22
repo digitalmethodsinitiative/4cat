@@ -452,6 +452,9 @@ logger.info("- Code version: %s" % target_version)
 
 if current_version == target_version:
 	logger.info("  ...already up to date.")
+	if args.branch:
+		# a branch can need new packages before its version number changes
+		pip_ran = install_dependencies(logger, upgrade=False)
 	finish(args, logger, no_pip=pip_ran)
 
 if current_version_c[0:3] != target_version_c[0:3]:
