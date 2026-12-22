@@ -135,7 +135,7 @@ class UserInput:
             # the location cannot be read back
             return name, ""
 
-        return name, "%s:%i" % (file.as_posix(), line)
+        return name, f"{file.as_posix()}:{line}"
 
     @staticmethod
     def parse_all(options, input, silently_correct=False, log=None, source=None):

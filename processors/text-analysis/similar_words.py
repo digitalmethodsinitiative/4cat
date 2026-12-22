@@ -95,9 +95,8 @@ class SimilarWord2VecWords(BasicProcessor):
 
 		if estimate > 10000 and not query.get("frontend-confirm"):
 			raise QueryNeedsExplicitConfirmationException(
-				"With this crawl depth and this many similar words, up to around %s words could be looked up per "
-				"model, which can take a long time and produce a very large result. Do you want to continue?" % (
-					f"{estimate:,}"))
+				f"With this crawl depth and this many similar words, up to around {estimate:,} words could be looked up "
+				"per model, which can take a long time and produce a very large result. Do you want to continue?")
 
 		return query
 

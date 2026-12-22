@@ -116,7 +116,7 @@ class ConvertText(BasicProcessor):
             terms = [re.escape(term) for term in find.split(",")]
             return re.compile(r"(" + "|".join(terms) + r")", flags=flags)
         except re.error as e:
-            raise QueryParametersException("The text to replace is not a valid regular expression (%s)." % e)
+            raise QueryParametersException(f"The text to replace is not a valid regular expression ({e}).")
 
     @staticmethod
     def validate_query(query, request, config):

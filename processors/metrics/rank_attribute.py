@@ -168,7 +168,7 @@ class AttributeRanker(BasicProcessor):
         try:
             return re.compile(".*" + item_filter + ".*")
         except (re.error, TypeError) as e:
-            raise QueryParametersException("The item filter is not a valid regular expression (%s)." % e)
+            raise QueryParametersException(f"The item filter is not a valid regular expression ({e}).")
 
     @staticmethod
     def validate_query(query, request, config):

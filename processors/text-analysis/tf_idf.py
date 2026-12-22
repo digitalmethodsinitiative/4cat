@@ -139,9 +139,8 @@ class TfIdf(BasicProcessor):
 			maximum = query["max_occurrences"]
 			if maximum and query["min_occurrences"] > maximum:
 				raise QueryParametersException(
-					"Words cannot appear in both more than %s and fewer than %s documents. Lower the minimum, "
-					"raise the maximum, or set the maximum to 0 for no upper limit." % (
-						query["min_occurrences"], maximum))
+					f"Words cannot appear in both more than {query['min_occurrences']} and fewer than {maximum} "
+					"documents. Lower the minimum, raise the maximum, or set the maximum to 0 for no upper limit.")
 
 		# smartirs only exists if gensim chosen. gensim decides what it accepts,
 		# so ask it rather than keeping a second copy of the rules here.
@@ -149,7 +148,7 @@ class TfIdf(BasicProcessor):
 			try:
 				resolve_weights(query["smartirs"])
 			except ValueError as e:
-				raise QueryParametersException("These SMART parameters cannot be used: %s." % e)
+				raise QueryParametersException(f"These SMART parameters cannot be used: {e}.")
 
 		return query
 
