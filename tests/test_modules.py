@@ -112,7 +112,10 @@ def test_module_collector(logger, fourcat_modules):
         logger.error(f"Unable to import modules: {', '.join(fourcat_modules.missing_modules.keys())}")
     else:
         logger.info("No missing modules")
+    if fourcat_modules.failed_modules:
+        logger.error(f"Modules with errors: {fourcat_modules.failed_modules}")
     assert len(fourcat_modules.missing_modules) == 0
+    assert len(fourcat_modules.failed_modules) == 0
 
 
 @pytest.fixture
