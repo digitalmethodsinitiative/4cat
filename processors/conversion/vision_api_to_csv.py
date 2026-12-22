@@ -58,7 +58,6 @@ class ConvertVisionOutputToCSV(BasicProcessor):
         This takes the NDJSON file as input and writes the same data as a CSV file
         """
         result = []
-        annotation_types = set()
         done = 0
         self.dataset.update_status("Converting posts")
 
@@ -88,8 +87,6 @@ class ConvertVisionOutputToCSV(BasicProcessor):
                                            "fullTextAnnotation", "localizedObjectAnnotations"):
                     # annotations that don't make sense to include
                     continue
-
-                annotation_types.add(annotation_type)
 
                 # retain only the label of the annotation
                 if annotation_type == "fullTextAnnotation":
@@ -131,7 +128,8 @@ class ConvertVisionOutputToCSV(BasicProcessor):
         if save_annotations:
             self.save_annotations(parent_annotations)
 
-        for index, value in enumerate(result):
-            result[index] = {**{annotation_type: "" for annotation_type in annotation_types}, **value}
+        # images can have different results, but every row needs the same columns
+        empty_row = dict.fromkeys((column for row in result for column in row), "")
+        result = [{**empty_row, **row} for row in result]
 
         self.write_csv_items_and_finish(result)
