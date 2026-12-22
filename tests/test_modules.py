@@ -716,6 +716,44 @@ def test_remove_sensitive_parameters(mock_dataset):
     assert "amount" not in deleted
 
 
+def test_search_does_not_log_credentials():
+    """
+    Search workers log the parameters they run with. That log line should not
+    contain credentials: not the values of sensitive options, not Telegram's
+    `api_` options, and not the API keys of queued follow-up processors.
+    """
+    from backend.lib.search import Search
+
+    class LoggingSearch(Search):
+        type = "logging-test-search"
+
+        @classmethod
+        def get_options(cls, parent_dataset=None, config=None):
+            return {"query": {}, "password": {"sensitive": True}, "api_hash": {}}
+
+        def get_items(self, query):
+            return None
+
+    worker = LoggingSearch.__new__(LoggingSearch)
+    worker.log = MagicMock()
+    worker.config = MagicMock()
+    worker.dataset = MagicMock()
+    worker.parameters = {
+        "query": "visible",
+        "password": "SECRET",
+        "api_hash": "SECRET",
+        "next": [{"type": "audio-to-text", "parameters": {"api_key": "SECRET"}}],
+    }
+
+    worker.process()
+
+    logged = worker.log.info.call_args[0][0]
+    assert "visible" in logged
+    assert "SECRET" not in logged
+    # the worker itself still needs these values
+    assert worker.parameters["password"] == "SECRET" and worker.parameters["next"]
+
+
 def test_dataset_finish_raises_on_double_finish(mock_dataset):
     """
     Regression guard for common/lib/dataset.py:986.
