@@ -599,9 +599,7 @@ class UserInput:
             try:
                 return int(parse_datetime(choice).timestamp())
             except (ValueError, TypeError, OverflowError, OSError):
-                # not a number and not a date we can recognise. (previously this
-                # was swallowed by a return inside a finally block and silently
-                # became an open-ended range.)
+                # not a number and not a date we can recognise
                 if not silently_correct:
                     raise QueryParametersException("'%s' is not a valid date." % choice)
                 return None
@@ -610,8 +608,7 @@ class UserInput:
             # any number of values out of a list of possible values. these
             # arrive either comma-separated (text controls and some client-side
             # helpers) or as an actual list (real multi-selects and raw API
-            # callers), so accept both shapes. (OPTION_MULTI used to assume a
-            # string and crashed on a real list.)
+            # callers), so accept both shapes.
             if type(choice) is str:
                 choice = choice.split(",")
 
@@ -707,11 +704,8 @@ class UserInput:
                     raise QueryParametersException("This field needs a number.")
 
             elif number_type is not None:
-                # a number is expected: coerce it first, then keep it in range.
-                # coercion and range are checked separately so the error
-                # actually matches the problem (a non-number no longer reports
-                # an out-of-range message, and an out-of-range value is no
-                # longer silently clamped away).
+                # check separately that it is a number and that it is in range,
+                # so that the error matches the problem
                 try:
                     choice = number_type(choice)
                 except (ValueError, TypeError):

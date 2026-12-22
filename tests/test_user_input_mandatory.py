@@ -79,9 +79,7 @@ class TestMandatoryOption:
     def test_mandatory_text_with_default_missing_input_raises(self):
         """
         A default is the form's starting value, not a stand-in for an answer.
-        Defaults are no longer filled in for a strict caller, so an option that
-        was not submitted has not been given - and a mandatory option that was
-        not given fails, whether or not it has a default.
+        A mandatory option that was not submitted fails, even if it has a default.
         """
         options = {
             "query": {
