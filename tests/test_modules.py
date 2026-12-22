@@ -716,6 +716,37 @@ def test_remove_sensitive_parameters(mock_dataset):
     assert "amount" not in deleted
 
 
+def test_retry_of_finished_dataset_cleans_next(monkeypatch):
+    """
+    If a worker crashes after finishing its dataset, the retry should still
+    remove sensitive values from the `next` chain before closing the job.
+    """
+    from backend.lib import processor
+
+    class Finished(processor.BasicProcessor):
+        type = "finished-test"
+
+        def process(self):
+            raise AssertionError("a finished dataset should not be processed again")
+
+    dataset = MagicMock()
+    dataset.data = {}
+    dataset.parameters = {}
+    dataset.is_finished.return_value = True
+    for name in ("DataSet", "User", "ConfigWrapper", "get_software_commit"):
+        monkeypatch.setattr(processor, name, MagicMock(return_value=dataset if name == "DataSet" else MagicMock()))
+
+    worker = Finished.__new__(Finished)
+    worker.log, worker.db, worker.modules, worker.config, worker.job = (MagicMock() for _ in range(5))
+    worker.interrupted = False
+    worker.source_dataset = None
+
+    worker.work()
+
+    dataset.remove_sensitive_parameters_from_next.assert_called_once()
+    worker.job.finish.assert_called_once()
+
+
 def test_search_does_not_log_credentials():
     """
     Search workers log the parameters they run with. That log line should not
