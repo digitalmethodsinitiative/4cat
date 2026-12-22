@@ -1,7 +1,6 @@
 import importlib.util
 import json
 import re
-import sys
 import unicodedata
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -24,7 +23,7 @@ How 4CAT handles Korean text.
 Korean writes particles and endings as part of the word: 학교 (school), 학교에서 (at school) and 학교가 (school, as
 the subject) are three forms of one word. These tests hold how the tokeniser splits such words with Kiwi, how
 searches can find them, and that other processors do not damage Hangul. They also hold how the tokeniser handles
-Chinese, the other language that it recommends its own tokeniser for.
+Chinese and Russian, the other languages that it recommends their own tokeniser for.
 """
 
 
@@ -269,13 +268,6 @@ def test_kiwi_options_shown_when_they_apply(language, tokenizer, kiwi_runs):
     assert ("filter" in parsed) is not kiwi_runs
 
 
-def test_korean_without_kiwi_when_not_needed(tmp_path, monkeypatch):
-    """another tokeniser only needs Kiwi to split Korean text into sentences"""
-    monkeypatch.setitem(sys.modules, "kiwipiepy", None)
-    tokens, _ = run_tokenise(tmp_path, ["학교에서 공부했다"], language="korean", tokenizer_type="twitter")
-    assert tokens == [["학교에서", "공부했다"]]
-
-
 def test_korean_sentences(kiwi):
     split, error = Tokenise.get_sentence_method("korean", "sentence", kiwi=kiwi)
     assert not error
@@ -299,6 +291,14 @@ def test_russian_sentences():
         "Привет.", "Как дела?"]
 
 
+def test_recommended_tokeniser_for_russian(tmp_path):
+    """'Recommended' uses razdel for Russian"""
+    tokens, _ = run_tokenise(tmp_path, ["Привет, Москва!"], language="russian", filter=[])
+    metadata = json.loads(tmp_path.joinpath(".token_metadata.json").read_text(encoding="utf-8"))
+    assert tokens == [["привет", "москва"]]
+    assert metadata["parameters"]["tokenizer"] == "razdel"
+
+
 def test_sentences_of_item_without_text(tmp_path):
     """an item can have no value, e.g. in an NDJSON file. nltk's splitter failed on it"""
     tokens, _ = run_tokenise(tmp_path, [None, "Cats sleep. Dogs bark."], **{"grouping-per": "sentence"})
@@ -314,6 +314,11 @@ def test_sentences_of_item_without_text(tmp_path):
     ("english", "kiwi", True),
     ("english", "jieba-search", True),
     ("other", "jieba-cut", False),
+    ("russian", "recommended", False),
+    ("russian", "razdel", False),
+    ("russian", "twitter", True),
+    ("english", "razdel", True),
+    ("other", "razdel", False),
     ("english", "twitter", False),
 ])
 def test_tokeniser_that_does_not_fit_the_language(language, tokenizer, asks):

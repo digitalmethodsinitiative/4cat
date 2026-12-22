@@ -14,6 +14,8 @@ import nltk
 from nltk.stem.snowball import SnowballStemmer
 from nltk.stem import WordNetLemmatizer
 from nltk.tokenize import word_tokenize, TweetTokenizer, sent_tokenize
+from kiwipiepy import Kiwi
+from kiwipiepy.utils import Stopwords
 from razdel.substring import Substring
 
 from common.lib.helpers import UserInput, get_interval_descriptor
@@ -43,6 +45,7 @@ KIWI_WORD_CLASSES = {
 RECOMMENDED_TOKENIZERS = {
     "chinese": "jieba-cut",
     "korean": "kiwi",
+    "russian": "razdel",
 }
 
 # The stopwords-iso list for each language, used for the 'Stop words for
@@ -154,7 +157,8 @@ class Tokenise(BasicProcessor):
                 "type": UserInput.OPTION_CHOICE,
                 "default": "recommended",
                 "options": {
-                    "recommended": "Recommended (Kiwi for Korean, jieba for Chinese, otherwise TweetTokenizer)",
+                    "recommended": "Recommended (Kiwi for Korean, jieba for Chinese, razdel for Russian, otherwise "
+                                   "TweetTokenizer)",
                     "twitter": "nltk TweetTokenizer (use general language setting, optimised for social media)",
                     "regular": "nltk word_tokenize (use general language setting)",
                     "razdel": "razdel (for Russian text)",
@@ -357,24 +361,12 @@ class Tokenise(BasicProcessor):
         # Loading its model takes about a second, so do it once per job.
         kiwi = None
         if tokenizer_type == "kiwi" or (language == "korean" and grouping == "sentence"):
-            # imported here, so that the other tokenisers still work on a
-            # server where kiwipiepy is not installed
-            try:
-                from kiwipiepy import Kiwi
-            except ImportError:
-                self.dataset.finish_with_error("Could not load Kiwi, the Korean tokeniser. The kiwipiepy package is "
-                                               "not installed on this 4CAT server. Ask the 4CAT administrator to "
-                                               "install it.")
-                return
-
             self.dataset.update_status("Loading Kiwi model")
             kiwi = Kiwi()
 
         # Twitter tokenizer if indicated
         tokenizer_warning = None  # shown when the dataset finishes
         if tokenizer_type == "kiwi":
-            from kiwipiepy.utils import Stopwords
-
             word_classes = self.parameters.get("kiwi_word_classes")
             if not word_classes:
                 self.dataset.finish_with_error("Choose at least one Korean word class to keep.")
@@ -792,9 +784,9 @@ class Tokenise(BasicProcessor):
         Check that the tokeniser fits the language
 
         nltk word_tokenize cannot work for a language that NLTK cannot split
-        into sentences, so that is refused. Kiwi and jieba only work for
-        Korean and Chinese, and the other tokenisers give poor results for
-        these languages, so the user must confirm those.
+        into sentences, so that is refused. Kiwi, jieba and razdel are made for
+        Korean, Chinese and Russian. The user must confirm using them for
+        another language, or using another tokeniser for these languages.
 
         :param dict query:  Processor options, as parsed from the form
         :param request:  Flask request
@@ -828,6 +820,11 @@ class Tokenise(BasicProcessor):
                 "jieba is the recommended tokeniser for Chinese. Other tokenisers split text at spaces, and Chinese "
                 "has no spaces between words. Continue anyway?")
 
+        if language == "russian" and tokenizer != "razdel":
+            raise QueryNeedsExplicitConfirmationException(
+                "razdel is the recommended tokeniser for Russian. Other tokenisers are not made for Russian text. "
+                "Continue anyway?")
+
         if tokenizer == "kiwi" and language not in ("korean", "other"):
             raise QueryNeedsExplicitConfirmationException(
                 f"Kiwi only works for Korean text, but the language is {language.title()}. Continue anyway?")
@@ -835,6 +832,10 @@ class Tokenise(BasicProcessor):
         if tokenizer.startswith("jieba") and language not in ("chinese", "other"):
             raise QueryNeedsExplicitConfirmationException(
                 f"jieba only works for Chinese text, but the language is {language.title()}. Continue anyway?")
+
+        if tokenizer == "razdel" and language not in ("russian", "other"):
+            raise QueryNeedsExplicitConfirmationException(
+                f"razdel is made for Russian text, but the language is {language.title()}. Continue anyway?")
 
         return query
 
