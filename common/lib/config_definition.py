@@ -524,6 +524,7 @@ config_definition = {
     "flask.secret_key": {
         "type": UserInput.OPTION_TEXT,
         "default": "please change me... please...",
+        "mandatory": True,
         "help": "Secret key",
         "tooltip": "Secret key for Flask, used for session cookies",
         "global": True
