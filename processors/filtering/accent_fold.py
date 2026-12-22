@@ -24,8 +24,8 @@ class AccentFoldingFilter(BasicProcessor):
     type = "accent-folder"  # job type ID
     category = "Filtering"  # category
     title = "Convert accented and non-Latin characters"  # title displayed in UI
-    description = ("Makes words that are written with and without accents count as the same word, e.g. 'canción' and "
-                   "'cancion'. It can also rewrite all text in Latin letters. This creates a new dataset.")
+    description = ("Folds accents, so that words written with and without them count as the same word, e.g. 'canción' and "
+                   "'cancion'. It can also transliterate all text to Latin letters. This creates a new dataset.")
     extension = "csv"  # extension of result file, used internally and in UI
 
     # Allow on top-level CSV datasets
@@ -108,13 +108,13 @@ class AccentFoldingFilter(BasicProcessor):
                 "help": "What to replace?",
                 "type": UserInput.OPTION_CHOICE,
                 "options": {
-                    "fold": "Remove accents from Latin, Greek, Arabic and Hebrew letters",
-                    "transliterate": "Rewrite all text in Latin letters (ASCII)"
+                    "fold": "Fold accents (remove them from Latin, Greek, Arabic and Hebrew letters)",
+                    "transliterate": "Transliterate all text to Latin letters (ASCII)"
                 },
                 "default": "fold",
-                "tooltip": "On social media, people often leave out accents. Removing them makes 'canción' and "
+                "tooltip": "On social media, people often leave out accents. Folding makes 'canción' and "
                            "'cancion' the same word. Text in other scripts, such as Korean, Chinese or Japanese, "
-                           "does not change. Rewriting in Latin letters changes all text, e.g. '北亰' becomes "
+                           "does not change. Transliterating changes all text, e.g. '北亰' becomes "
                            "'Bei Jing' and '한국어' becomes 'hangugeo'. This loses information and is rarely useful "
                            "for analysis."
             },
