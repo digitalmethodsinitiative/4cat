@@ -6,7 +6,7 @@ import re
 from processors.filtering.base_filter import BaseFilter
 from common.lib.compatibility import Compatibility
 from common.lib.exceptions import QueryParametersException
-from common.lib.helpers import UserInput
+from common.lib.helpers import UserInput, TermMatcher, get_term_match_option
 
 __author__ = "Stijn Peeters"
 __credits__ = ["Stijn Peeters"]
@@ -55,6 +55,7 @@ class LexicalFilter(BaseFilter):
                 "help": "Interpret custom word list as a regular expression",
                 "tooltip": "Regular expressions are parsed with Python"
             },
+            "match": get_term_match_option(),
             "exclude": {
                 "type": UserInput.OPTION_TOGGLE,
                 "default": False,
@@ -69,9 +70,9 @@ class LexicalFilter(BaseFilter):
         }
 
     @staticmethod
-    def compile_lexicon(words, as_regex=False, case_sensitive=False):
+    def compile_lexicon(words, as_regex=False, case_sensitive=False, match="word"):
         """
-        Build a word list's regular expression
+        Build the matcher that finds a word list's words in a text
 
         Used both to check the words before the job is queued and to do the
         filtering itself, so that what is checked is exactly what will be used.
@@ -85,8 +86,11 @@ class LexicalFilter(BaseFilter):
         :param bool as_regex:  Read the words as regular expressions? If not,
           they are escaped, and then any text is safe to use
         :param bool case_sensitive:  Match capitals exactly?
-        :return re.Pattern|None:  The expression, or None if there are no words
-        :raises QueryParametersException:  If it is not a usable expression
+        :param str match:  Where to find the words: "word", "start" or
+          "anywhere", as for `TermMatcher`
+        :return TermMatcher|None:  The matcher, or None if there are no words
+        :raises QueryParametersException:  If the words are not a usable
+          expression
         """
         if isinstance(words, str):
             words = words.split(",")
@@ -99,9 +103,9 @@ class LexicalFilter(BaseFilter):
             phrases = [re.escape(phrase) for phrase in phrases]
 
         try:
-            return re.compile(r"\b(" + "|".join(phrases) + r")\b", flags=0 if case_sensitive else re.IGNORECASE)
+            return TermMatcher(phrases, match=match, flags=0 if case_sensitive else re.IGNORECASE)
         except re.error as e:
-            raise QueryParametersException("The word list is not a valid regular expression (%s)." % e)
+            raise QueryParametersException(f"The word list is not a valid regular expression ({e}).")
 
     @staticmethod
     def validate_query(query, request, config):
@@ -117,7 +121,8 @@ class LexicalFilter(BaseFilter):
         :return dict:  Safe query parameters
         """
         LexicalFilter.compile_lexicon(
-            query.get("lexicon-custom", ""), query.get("as_regex"), query.get("case-sensitive"))
+            query.get("lexicon-custom", ""), query.get("as_regex"), query.get("case-sensitive"),
+            match=query.get("match", "word"))
 
         return query
 
@@ -150,15 +155,16 @@ class LexicalFilter(BaseFilter):
 
         # compile into regex for quick matching. the words are checked when the
         # job is queued, but jobs started by presets and other code do not go
-        # through that check, so build them the same way here 
-        lexicon_regexes = {}
+        # through that check, so build them the same way here
+        lexicon_matchers = {}
         for lexicon_id in lexicons:
             if not lexicons[lexicon_id]:
                 continue
 
             try:
-                lexicon_regexes[lexicon_id] = self.compile_lexicon(
-                    lexicons[lexicon_id], self.parameters.get("as_regex"), case_sensitive)
+                lexicon_matchers[lexicon_id] = self.compile_lexicon(
+                    lexicons[lexicon_id], self.parameters.get("as_regex"), case_sensitive,
+                    match=self.parameters.get("match", "word"))
             except QueryParametersException as e:
                 self.dataset.finish_with_error(str(e))
                 return
@@ -181,15 +187,14 @@ class LexicalFilter(BaseFilter):
             # check separately
             matching_lexicons = set()
             for lexicon_id in lexicons:
-                if lexicon_id not in lexicon_regexes:
+                if lexicon_id not in lexicon_matchers:
                     continue
-
-                lexicon_regex = lexicon_regexes[lexicon_id]
 
                 # check if we match
-                if not lexicon_regex.findall(mapped_item["body"]) and not exclude:
+                found = lexicon_matchers[lexicon_id].found_in(mapped_item["body"])
+                if not found and not exclude:
                     continue
-                elif lexicon_regex.findall(mapped_item["body"]) and exclude:
+                elif found and exclude:
                     continue
 
                 matching_lexicons.add(lexicon_id)

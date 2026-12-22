@@ -55,6 +55,8 @@ class TelegramVideoDownloader(BasicProcessor):
         "video-downloader-telegram.max_videos": {
             "type": UserInput.OPTION_TEXT,
             "default": 100,
+            "coerce_type": int,
+            "min": 0,
             "help": "Max videos",
             "tooltip": "Maxmimum number of Telegram videos a user can download.",
         },

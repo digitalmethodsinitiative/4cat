@@ -72,8 +72,13 @@ class Search(BasicProcessor, ABC):
 		query_parameters = self.parameters
 		results_file = self.dataset.get_results_path()
 
-		self.log.info("Querying: %s" % str({k: v for k, v in query_parameters.items() if not self.get_options(
-            config=self.config).get(k, {}).get("sensitive", False)}))
+		# credentials should not end up in the log. including "api_" and "next"
+		options = self.get_options(config=self.config)
+		logged_parameters = {
+			k: v for k, v in query_parameters.items()
+			if k != "next" and not k.startswith("api_") and not options.get(k, {}).get("sensitive", False)
+		}
+		self.log.info(f"Querying: {logged_parameters}")
 
 		# Execute the relevant query (string-based, random, countryflag-based)
 		try:

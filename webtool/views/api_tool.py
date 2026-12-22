@@ -453,8 +453,8 @@ def queue_dataset():
 		# a datasource is only queryable from here if its search worker
 		# defines its own validate_query; one that does not (e.g. the
 		# import-only/Zeeschuimer datasources) gets its data some other way
-		g.log.warning("Datasource '%s' has no validate_query method, so it cannot be queued via the web interface" % datasource_id)
-		return error(404, message="Datasource '%s' does not support queueing datasets via the web interface" % datasource_id)
+		g.log.warning(f"Datasource '{datasource_id}' has no validate_query method, so it cannot be queued via the web interface")
+		return error(404, message=f"Datasource '{datasource_id}' does not support queueing datasets via the web interface")
 
 	# queries are always validated, also if they have been validated before,
 	# just in case
@@ -475,7 +475,7 @@ def queue_dataset():
 
 	except QueryParametersException as e:
 		# parameters need amending
-		return jsonify({"status": "error", "message": "Cannot create a dataset with these parameters. %s" % e})
+		return jsonify({"status": "error", "message": f"Cannot create a dataset with these parameters. {e}"})
 
 	except QueryNeedsExplicitConfirmationException as e:
 		# parameters are OK, but we need to be sure the user wants this
