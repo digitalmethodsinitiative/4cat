@@ -204,8 +204,8 @@ class UserInput:
             # reported (naming the option) rather than hidden.
             default_problem = UserInput.validate_default(settings)
             if default_problem and log:
-                log.warning("Option '%s' has an invalid default (%s). "
-                            "Please fix the option definition." % (option, default_problem))
+                log.warning(f"Option '{option}' has an invalid default ({default_problem}). "
+                            "Please fix the option definition.")
 
             if settings.get("type") == UserInput.OPTION_DATERANGE:
                 # special case, since it combines two inputs
@@ -221,7 +221,7 @@ class UserInput:
                     option_max += "_proxy"
 
                 if settings.get("mandatory") and UserInput.is_empty_value(input.get(option_min)) and UserInput.is_empty_value(input.get(option_max)):
-                    raise QueryParametersException("%s: This field is required." % (settings.get("help") or option))
+                    raise QueryParametersException(f"{settings.get('help') or option}: This field is required.")
 
                 # save as a tuple of unix timestamps (or None)
                 try:
@@ -239,7 +239,7 @@ class UserInput:
                 except QueryParametersException as e:
                     # say which option the problem is about; parse_value only
                     # sees an option's settings, not its name
-                    raise QueryParametersException("%s: %s" % (settings.get("help") or option, e))
+                    raise QueryParametersException(f"{settings.get('help') or option}: {e}")
 
             elif settings.get("type") in (UserInput.OPTION_TOGGLE, UserInput.OPTION_ANNOTATION):
                 # special case too, since if a checkbox is unchecked, it simply
@@ -254,7 +254,7 @@ class UserInput:
                 except RequirementsNotMetException:
                     pass
                 except QueryParametersException as e:
-                    raise QueryParametersException("%s: %s" % (settings.get("help") or option, e))
+                    raise QueryParametersException(f"{settings.get('help') or option}: {e}")
 
             elif settings.get("type") == UserInput.OPTION_DATASOURCES:
                 # special case, because this combines multiple inputs to
@@ -299,7 +299,7 @@ class UserInput:
                 input_ids = {}
 
                 if settings.get("mandatory") and not any(re.match(f"{option}-([0-9]+)-(.+)", key) for key in input):
-                    raise QueryParametersException("%s: This field is required." % (settings.get("help") or option))
+                    raise QueryParametersException(f"{settings.get('help') or option}: This field is required.")
 
                 for key, value in input.items():
                     if key_match := re.match(f"{option}-([0-9]+)-(.+)", key):
@@ -372,7 +372,7 @@ class UserInput:
                     pass
 
                 elif settings.get("mandatory"):
-                    raise QueryParametersException("%s: This field is required." % (settings.get("help") or option))
+                    raise QueryParametersException(f"{settings.get('help') or option}: This field is required.")
 
                 elif silently_correct:
                     # a caller that asked to be corrected quietly gets the
@@ -385,7 +385,7 @@ class UserInput:
                     # pass on a value the caller never sent. an incomplete
                     # submission is the caller's mistake, so say so.
                     raise QueryParametersException(
-                        "%s: this field was missing from the submitted form." % (settings.get("help") or option))
+                        f"{settings.get('help') or option}: this field was missing from the submitted form.")
 
             else:
                 # normal parsing and sanitisation
@@ -399,7 +399,7 @@ class UserInput:
                 except QueryParametersException as e:
                     # say which option the problem is about; parse_value only
                     # sees an option's settings, not its name
-                    raise QueryParametersException("%s: %s" % (settings.get("help") or option, e))
+                    raise QueryParametersException(f"{settings.get('help') or option}: {e}")
 
         return parsed_input
 
@@ -601,7 +601,7 @@ class UserInput:
             except (ValueError, TypeError, OverflowError, OSError):
                 # not a number and not a date we can recognise
                 if not silently_correct:
-                    raise QueryParametersException("'%s' is not a valid date." % choice)
+                    raise QueryParametersException(f"'{choice}' is not a valid date.")
                 return None
 
         elif input_type in (UserInput.OPTION_MULTI, UserInput.OPTION_ANNOTATIONS, UserInput.OPTION_MULTI_SELECT):
@@ -632,7 +632,7 @@ class UserInput:
             options = settings.get("options", [])
             invalid = [item for item in choice if item not in options]
             if invalid and not silently_correct:
-                raise QueryParametersException("Invalid value(s) selected: %s." % ", ".join(str(i) for i in invalid))
+                raise QueryParametersException(f"Invalid value(s) selected: {', '.join(str(i) for i in invalid)}.")
 
             return [item for item in choice if item in options]
 
@@ -710,16 +710,16 @@ class UserInput:
                     choice = number_type(choice)
                 except (ValueError, TypeError):
                     if not silently_correct:
-                        raise QueryParametersException("'%s' is not a valid number." % choice)
+                        raise QueryParametersException(f"'{choice}' is not a valid number.")
                     choice = settings.get("default")
                 else:
                     if "max" in settings and choice > settings["max"]:
                         if not silently_correct:
-                            raise QueryParametersException("Provide a value of %s or lower." % str(settings["max"]))
+                            raise QueryParametersException(f"Provide a value of {settings['max']} or lower.")
                         choice = settings["max"]
                     if "min" in settings and choice < settings["min"]:
                         if not silently_correct:
-                            raise QueryParametersException("Provide a value of %s or more." % str(settings["min"]))
+                            raise QueryParametersException(f"Provide a value of {settings['min']} or more.")
                         choice = settings["min"]
 
             # apply an explicit coerce_type so a value that came from the default
@@ -776,7 +776,7 @@ class UserInput:
             # a multi-value default must be a list; a bare string or, worse, a
             # generator leaks a wrong-typed value into stored parameters
             if not isinstance(default, list):
-                return "default should be a list, not %s" % type(default).__name__
+                return f"default should be a list, not {type(default).__name__}"
 
         # for choice/multi options, membership can only be checked when the
         # list of options is populated (see docstring); skip it otherwise
@@ -791,7 +791,7 @@ class UserInput:
                 json.dumps(default)
                 return None
             except (TypeError, ValueError) as e:
-                return "default is not valid JSON (%s)" % e
+                return f"default is not valid JSON ({e})"
 
         if input_type == UserInput.OPTION_DATERANGE:
             # date ranges have no meaningful single default value
