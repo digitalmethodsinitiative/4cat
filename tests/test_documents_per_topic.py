@@ -20,7 +20,7 @@ TopicModelWordExtractor = _module.TopicModelWordExtractor
 
 def run_processor(tmp_path, interval):
 	"""
-	Run the processor on a topic model with one interval and one topic
+	Run the processor on a topic model with one interval and two topics
 
 	:param str interval:  Interval (the token file is called `<interval>.json`)
 	:return list:  The rows that the processor writes
@@ -30,10 +30,13 @@ def run_processor(tmp_path, interval):
 		"post1": {interval: {"interval": interval, "document_numbers": [0], "filename": interval + ".json"}},
 	}
 	model_metadata = {
-		"parameters": {"topics": 1},
+		"parameters": {"topics": 2},
 		interval + ".json": {
 			"predictions": {"0": {"0": 0.9, "1": 0.1}},
-			"model_topics": {"0": {"topic_index": 0, "top_five_features": {"word": 0.5}}},
+			"model_topics": {
+				"0": {"topic_index": 0, "top_five_features": {"word": 0.5}},
+				"1": {"topic_index": 1, "top_five_features": {"other": 0.5}},
+			},
 		},
 	}
 	source_file = tmp_path / "source.zip"
@@ -62,5 +65,5 @@ def run_processor(tmp_path, interval):
 def test_topic_interval_keeps_name_of_token_file(tmp_path, interval):
 	rows = run_processor(tmp_path, interval)
 
-	assert [row["topic_interval"] for row in rows] == [interval]
-	assert [row["number_of_documents"] for row in rows] == [1]
+	assert [row["topic_interval"] for row in rows] == [interval, interval]
+	assert [row["number_of_documents"] for row in rows] == [1, 0]
