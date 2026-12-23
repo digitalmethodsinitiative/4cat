@@ -1,7 +1,7 @@
 """
 Centralized HTTP client for communicating with an OpenAI compatible server.
 
-This includes vLLM and LM Studio. And LiteLLM, technically, but LiteLLM has
+This includes vLLM, llama.ccp and LM Studio. And LiteLLM, technically, but LiteLLM has
 some useful API endpoints exclusive to it that we can benefit from, so use
 the dedicated class for tht instead.
 """
