@@ -116,7 +116,7 @@ class LLMPrompter(BasicProcessor):
                 "type": UserInput.OPTION_CHOICE,
                 "help": "Model",
                 "options": models,
-                "default": "none",
+                "default": "",
                 "tooltip": "Select from the predefined model list or insert manually",
             },
             "api_key": {

@@ -222,7 +222,6 @@ class PromptCompassRunner(ProcessorPreset):
                     "temperature": self.parameters["temperature"],
                     "truncate_input": 4096,
                     "save_annotations": True,
-                    "consent": True,
                     "limit": self.parameters.get("limit"),
                     "annotation_label": label,
                     "hide_think": self.parameters.get("hide_think", False)
