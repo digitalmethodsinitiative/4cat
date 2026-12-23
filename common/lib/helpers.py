@@ -1,6 +1,7 @@
 """
 Miscellaneous helper functions for the 4CAT backend
 """
+import unicodedata
 import subprocess
 import imagehash
 import hashlib
@@ -1373,7 +1374,8 @@ def readable_url(url):
     # encode what a URL cannot contain as it is, and what would be invisible
     return URL_ENCODED_CHARACTERS.sub(lambda match: quote(match.group(), safe=""), url)
 
-def url_to_filename(url, staging_area=None, default_name="file", default_ext=".png", max_bytes=255, existing_filenames=None):
+def url_to_filename(url, staging_area=None, default_name="file", default_ext=".png", max_bytes=255,
+                    existing_filenames_folded=None, next_suffix=None):
         """
         Determine filenames for saved files
 
@@ -1393,8 +1395,9 @@ def url_to_filename(url, staging_area=None, default_name="file", default_ext=".p
         :param str default_ext:  Default extension to use if no filename can be
         extracted from the URL
         :param int max_bytes:  Maximum number of bytes for the filename
-        :param set existing_filenames:  Set of existing filenames to avoid
-        collisions with (in addition to those in the staging area, if provided).
+        :param set existing_filenames_folded:  Set of existing filenames to
+        avoid collisions with (in addition to those in the staging area, if
+        provided), each one put through `fold_filename` first.
         :return str:  Suitable file name
         """
         clean_filename = url.split("/")[-1].split("?")[0].split("#")[0]
@@ -1407,12 +1410,90 @@ def url_to_filename(url, staging_area=None, default_name="file", default_ext=".p
         base_filename = re.sub(r"[:~]", "", base_filename)
 
         return deduplicate_filename(base_filename, staging_area=staging_area, max_bytes=max_bytes,
-                                    existing_filenames=existing_filenames,
-                                    fallback_name=default_name, fallback_ext=default_ext)
+                                    existing_filenames_folded=existing_filenames_folded,
+                                    fallback_name=default_name, fallback_ext=default_ext,
+                                    next_suffix=next_suffix)
 
 
-def deduplicate_filename(filename, staging_area=None, existing_filenames=None, max_bytes=255,
-                         fallback_name="file", fallback_ext="") -> str:
+WINDOWS_FORBIDS_IN_A_FILENAME = re.compile(r'[:?*"<>|\\/\x00-\x1f]')
+
+
+def filename_to_prefix(filename, fallback="file") -> str:
+    """
+    Turn a file's name into the start of a name for a file made from it
+
+    A processor that writes a file per item of another archive - frames out of
+    a video, audio out of a video - names what it writes after what it read, so
+    the two can be told apart by eye. It starts from a file name and has to end
+    up with one, so three things are seen to here:
+
+    - Characters Windows does not allow are replaced, because a file whose name
+      holds one of them cannot be written there at all. Control characters go
+      too.
+    - The dot before the extension becomes an underscore, so the name built
+      from it does not read as though it had two extensions: `clip.mp4` gives
+      `clip_mp4`, and `clip_mp4_frame_1.jpeg` has one extension rather than
+      looking like it has two. Only that last dot changes, so `my.video.mp4`
+      and `my_video.mp4` do not turn into one name.
+    - Dots and spaces at either end are dropped. Windows drops a dot at the
+      end, and a name starting with one is hidden from the researcher who
+      unpacks the archive.
+
+    Two names can still come out of this the same. For example, a video called.
+    `a.mp4` and a video with no extension called `a_mp4` both give `a_mp4`. Use
+    `UniqueFilenames.reserve_prefix` to get a unique version of those, which calls 
+    this and reserves what it returns.
+
+    :param str filename:  Name of the file the new one is made from
+    :param str fallback:  Name to fall back on when nothing usable is left,
+      as for a name that is nothing but dots
+    :return str:  Name to build another file's name out of
+    """
+    name = WINDOWS_FORBIDS_IN_A_FILENAME.sub("_", filename)
+    stem, _, extension = name.rpartition(".")
+    if stem and extension:
+        name = f"{stem}_{extension}"
+
+    return name.strip(". ") or fallback
+
+
+def fold_filename(filename) -> str:
+    """
+    Reduce a file name to what a file system may see as one name
+
+    Two names that reduce to the same text are two files on a Linux server and
+    one file on a Windows or macOS machine, so an archive holding both unpacks
+    short there, with no warning and no way for the server to have noticed.
+    Reducing both names and comparing those catches it while the archive is
+    still being written.
+
+    What is reduced, and why each one:
+
+    - Upper and lower case, because Windows and macOS do not tell them apart.
+      `casefold` rather than `lower`, which also makes `straße` and `STRASSE`
+      one name here.
+    - An accented letter written as one character, or as the plain letter
+      followed by a combining accent. macOS stores the second spelling and
+      treats both as one name, so `café` is one file there however it was
+      typed. Those two spellings cannot be told apart by eye, which is why
+      the tests for them write the characters out as escapes.
+    - Dots and spaces at the end of the name, because Windows drops them, so
+      `clip.` and `clip` are one name there.
+
+    The result is for comparing only. Never write a file under it: it is not
+    the name anybody asked for.
+
+    :param str filename:  Name to reduce
+    :return str:  The reduced name
+    """
+    # case first, then the accents, because folding the case of a decomposed
+    # letter leaves it decomposed
+    return unicodedata.normalize("NFC", filename.casefold()).rstrip(". ")
+
+
+def deduplicate_filename(filename, staging_area=None, existing_filenames_folded=None, max_bytes=255,
+                         fallback_name="file", fallback_ext="", has_extension=True,
+                         next_suffix=None) -> str:
     """
     Make a filename unique within a directory
 
@@ -1425,21 +1506,37 @@ def deduplicate_filename(filename, staging_area=None, existing_filenames=None, m
     :param str filename:  The name to use if it is free
     :param Path staging_area:  Directory to check for a file of this name; if
       None, only `existing_filenames` is consulted
-    :param set existing_filenames:  Names already taken
+    :param existing_filenames_folded:  Names already taken, each one put
+      through `fold_filename` first. A set, or a dict keyed by those names.
+      The caller holds and folds it; folding it here would mean redoing
+      every name on every call. `UniqueFilenames` keeps this track as it hands
+      names out.
     :param int max_bytes:  Maximum number of bytes for the filename
     :param str fallback_name:  Name to fall back on in the extreme case of an
       extension that does not itself fit within `max_bytes`
     :param str fallback_ext:  Extension to use in that same case
+    :param bool has_extension:  Whether the last dot in `filename` starts an
+      extension. Set it to False for a name that is all one piece, such as the
+      prefix built out of another file's name; avoids `my.video_mp4` read as
+      a name `my` with an extension `.video_mp4`.
+    :param dict next_suffix:  Next index to use for a name that has been used 
+      before, keyed by the folded name. If None, always start from 1. Avoids
+      starting from 1 every time.
     :return str:  A name nothing else has
     """
-    if existing_filenames is None:
-        existing_filenames = set()
-    if type(existing_filenames) is not set:
-        # Could force set() here, but likely would be forcing in a loop
-        raise TypeError("existing_filenames must be a set")
+    if existing_filenames_folded is None:
+        existing_filenames_folded = set()
+    if not isinstance(existing_filenames_folded, (set, frozenset, dict)):
+        # ensure passing something for membership checks
+        raise TypeError("existing_filenames_folded must be a set or a dict")
+
+    if not fold_filename(filename):
+        # a name of nothing but dots and spaces, which could strip to
+        # nothing at all. Names like this can come out of uploaded archives
+        filename = fallback_name + fallback_ext
 
     # Split base filename into name and extension
-    if '.' in filename:
+    if has_extension and '.' in filename:
         name_part, ext_part = filename.rsplit('.', 1)
         ext_part = '.' + ext_part
     else:
@@ -1456,24 +1553,31 @@ def deduplicate_filename(filename, staging_area=None, existing_filenames=None, m
             ext_part = fallback_ext
             available_bytes = max_bytes - len(ext_part.encode('utf-8'))
 
-        # Truncate name part to fit
-        name_bytes = name_part.encode('utf-8')
-        if len(name_bytes) > available_bytes:
-            # Truncate byte by byte to ensure valid UTF-8
-            while len(name_bytes) > available_bytes:
-                name_part = name_part[:-1]
-                name_bytes = name_part.encode('utf-8')
+        if available_bytes <= 0:
+            # No room for a name at all
+            name_part = "f"
+        else:
+            # Truncate name part to fit
+            name_bytes = name_part.encode('utf-8')
+            if len(name_bytes) > available_bytes:
+                # Truncate byte by byte to ensure valid UTF-8
+                while len(name_bytes) > available_bytes:
+                    name_part = name_part[:-1]
+                    name_bytes = name_part.encode('utf-8')
 
         filename = name_part + ext_part
 
-    if staging_area or existing_filenames:
+    if staging_area or existing_filenames_folded:
         # Ensure the filename is unique in the staging area
-        file_index = 1
+        base_key = fold_filename(name_part + ext_part)
+        # Use next_suffix to avoid starting from 1 every time for names that have been used before
+        file_index = 1 if next_suffix is None else next_suffix.get(base_key, 1)
 
         file_path = staging_area.joinpath(filename) if staging_area else None
 
         # Loop while collision in-memory OR on disk (if staging_area given)
-        while (filename in existing_filenames) or (staging_area and file_path.exists()):
+        while (fold_filename(filename) in existing_filenames_folded) \
+                or (staging_area and file_path.exists()):
             # Calculate space needed for index suffix
             index_suffix = f"-{file_index}"
 
@@ -1501,6 +1605,11 @@ def deduplicate_filename(filename, staging_area=None, existing_filenames=None, m
             if staging_area:
                 file_path = staging_area.joinpath(filename)
 
+        if next_suffix is not None and file_index > 1:
+            # Only store a name that something else already had 
+            # Note: `UniqueFilenames.replace` doesn't call this, so we could skip a number
+            next_suffix[base_key] = file_index
+
     return filename
 
 
@@ -1519,9 +1628,16 @@ class UniqueFilenames:
     and every name handed out afterwards is checked against it as well. That
     second check is what catches a file written by something that never asked
     for a name - yt-dlp naming its own download, a video copied out of an
-    earlier archive - and it is the file system's own answer, so on Windows
-    and macOS it also catches a name that an existing file differs from only
-    in its capitals.
+    earlier archive.
+
+    A name is free only if no name taken already reduces to the same text, as
+    `fold_filename` reduces it. Without that, an archive could be given both
+    `A.mp4` and `a.mp4` on a Linux server and lose one of them when a
+    researcher unpacks it on their own machine. Names are handed out as they
+    came and only compared reduced.
+
+    Record a name with `reserve`, `reserve_for_url`, `reserve_prefix` or
+    `claim`, never by adding to `taken` directly.
 
     A name that has been reserved but not yet written exists only in this
     object, so reserve a name before writing to it rather than relying on the
@@ -1535,9 +1651,16 @@ class UniqueFilenames:
           yet or when only this run's names matter.
         """
         self.directory = directory
-        self.taken = set()
+        # each reduced name, and the names handed out that reduce to it:
+        # `A.mp4` and `a.mp4` reduce to one text and are two names. A name is
+        # free when nothing reduces to it, and giving one up only frees its
+        # text once it was the last name holding it.
+        self.taken = {}
+        # track suffixes to avoid starting from 1 every time
+        self.next_suffix = {}
         if directory is not None and directory.is_dir():
-            self.taken = {item.name for item in directory.iterdir()}
+            for item in directory.iterdir():
+                self._remember(item.name)
 
     def reserve(self, filename, **kwargs) -> str:
         """
@@ -1549,8 +1672,9 @@ class UniqueFilenames:
         :return str:  The name reserved, which is `filename` if it was free
         """
         filename = deduplicate_filename(filename, staging_area=self.directory,
-                                        existing_filenames=self.taken, **kwargs)
-        self.taken.add(filename)
+                                        existing_filenames_folded=self.taken,
+                                        next_suffix=self.next_suffix, **kwargs)
+        self._remember(filename)
         return filename
 
     def reserve_for_url(self, url, **kwargs) -> str:
@@ -1562,9 +1686,33 @@ class UniqueFilenames:
         :return str:  The name reserved
         """
         filename = url_to_filename(url, staging_area=self.directory,
-                                   existing_filenames=self.taken, **kwargs)
-        self.taken.add(filename)
+                                   existing_filenames_folded=self.taken,
+                                   next_suffix=self.next_suffix, **kwargs)
+        self._remember(filename)
         return filename
+
+    def reserve_prefix(self, filename, adds="", **kwargs) -> str:
+        """
+        Reserve the start of a name for the files made out of `filename`
+
+        For a processor that writes a file per item of another archive and
+        names what it writes after what it read (e.g. frames out of a video).
+        `filename_to_prefix` turns the source file's name into a name to build
+        on and reserves it here to keep source files colliding.
+
+        Returns a whole name rather than a name and an extension and reserves 
+        room for the extension and whatever the caller puts after it to be
+        within `max_bytes`.
+
+        :param str filename:  Name of the file the new ones are made from
+        :param str adds:  What the caller puts after the name it gets back,
+          e.g. `"_frame_0000001.jpeg"`
+        :param kwargs:  Passed on to `deduplicate_filename`
+        :return str:  The name reserved
+        """
+        max_bytes = kwargs.pop("max_bytes", 255) - len(adds.encode("utf-8"))
+        return self.reserve(filename_to_prefix(filename), has_extension=False,
+                            max_bytes=max_bytes, **kwargs)
 
     def claim(self, filename) -> None:
         """
@@ -1577,7 +1725,39 @@ class UniqueFilenames:
 
         :param str filename:  Name to record as taken
         """
-        self.taken.add(filename)
+        self._remember(filename)
+
+    def _remember(self, filename) -> None:
+        """
+        Record a name as taken, if it is not recorded already
+
+        A name recorded twice would have to be given up twice, and callers do
+        record one twice: yt-dlp reports a file once per postprocessor that
+        runs on it.
+
+        :param str filename:  Name to record
+        """
+        holders = self.taken.setdefault(fold_filename(filename), [])
+        if filename not in holders:
+            holders.append(filename)
+
+    def _release(self, filename) -> None:
+        """
+        Give up a name recorded as taken, if it was recorded here
+
+        A name this does not know is ignored: its reduced form belongs to
+        whichever name does hold it, which is why the names are kept and not
+        only counted.
+
+        :param str filename:  Name to give up
+        """
+        holders = self.taken.get(fold_filename(filename), [])
+        if filename not in holders:
+            return
+
+        holders.remove(filename)
+        if not holders:
+            del self.taken[fold_filename(filename)]
 
     def replace(self, current, filename, **kwargs) -> str:
         """
@@ -1592,7 +1772,7 @@ class UniqueFilenames:
         :param kwargs:  Passed on to `deduplicate_filename`
         :return str:  The name reserved
         """
-        self.taken.discard(current)
+        self._release(current)
         return self.reserve(filename, **kwargs)
 
 
@@ -1660,6 +1840,11 @@ def urls_in_text(text):
 
     Two things ural (as of 1.6.2) does not handle are taken care of here. Each step below can go once ural handles it;
     the tests in tests/test_urls_in_text.py will show when that is the case.
+
+    Note: Chinese and Japanese text puts no space after a URL, and ural does not end a URL at their punctuation. In
+    "看https://a.com。很好", the URL found is "https://a.com。很好". Links in such text need another way to split them
+    from the text around them. Until then, the Chinese sentence splitter in the tokeniser does not use this function,
+    and it also splits inside links, e.g. after the "?" in "https://a.com/?id=1".
 
     :param str text:  Text to search
     :return list:  The URLs, exactly as they are written in the text
@@ -1851,6 +2036,92 @@ def looks_like_image_url(url):
 
     host = (parsed.hostname or "").removeprefix("www.")
     return host in ("imgur.com", "gfycat.com")
+
+
+def compile_term_regex(terms, match="word", flags=0):
+    """
+    Compile a regular expression that finds any of the given terms in a text
+
+    Where a term can be found depends on `match`:
+
+    - "word": only as a whole word, so "cat" is found in "a cat" but not in
+      "cats".
+    - "start": at the start of a word. Korean writes particles and endings as
+      part of the word, so "학교" (school) is found in "학교에서" and "학교가",
+      but not in "고등학교" (high school).
+    - "anywhere": also inside words, so "학교" is found in "고등학교" too. Use
+      this for languages that are written without spaces, such as Chinese.
+
+    The terms are composed (NFC). To search texts, use `TermMatcher`, which
+    composes each text too.
+
+    :param list terms:  Terms to find, as regular expressions. Escape them with
+    `re.escape` first to find them as they are written.
+    :param str match:  "word", "start" or "anywhere"
+    :param int flags:  Flags to compile the expression with, e.g.
+    `re.IGNORECASE`
+    :return re.Pattern:  Compiled expression
+    """
+    pattern = "(" + "|".join([unicodedata.normalize("NFC", term) for term in terms]) + ")"
+    # unlike \b, these also work for terms that start or end with e.g. '#'
+    if match == "start":
+        pattern = r"(?<!\w)" + pattern
+    elif match != "anywhere":
+        pattern = r"(?<!\w)" + pattern + r"(?!\w)"
+
+    return re.compile(pattern, flags=flags)
+
+
+class TermMatcher:
+    """
+    Find any of the given terms in texts
+
+    Text can store e.g. Hangul syllables or accented letters either composed
+    or split into parts, which look the same but do not match each other. The
+    matcher composes (NFC) both the terms and each text it searches, so both
+    forms match.
+
+    It only says whether a term was found. A composed text can be shorter
+    than the original, so positions in it would not fit the original text.
+    """
+    def __init__(self, terms, match="word", flags=0):
+        """
+        :param list terms:  Terms to find, as for `compile_term_regex`
+        :param str match:  "word", "start" or "anywhere", as for
+        `compile_term_regex`
+        :param int flags:  Flags to compile the expression with, e.g.
+        `re.IGNORECASE`
+        """
+        self.regex = compile_term_regex(terms, match=match, flags=flags)
+
+    def found_in(self, text):
+        """
+        :param str text:  Text to search
+        :return bool:  Whether any of the terms is in the text
+        """
+        return bool(self.regex.search(unicodedata.normalize("NFC", text)))
+
+
+def get_term_match_option():
+    """
+    Get the processor option that sets where `TermMatcher` finds terms
+
+    :return dict:  Option definition, for a processor's `get_options()`
+    """
+    return {
+        "type": UserInput.OPTION_CHOICE,
+        "default": "word",
+        "options": {
+            "word": "Whole words only",
+            "start": "At the start of words",
+            "anywhere": "Anywhere, also inside words",
+        },
+        "help": "Match words",
+        "tooltip": "'At the start of words' also finds words that continue after the word you are looking for. Use "
+                   "this for Korean, where particles are part of the word: '학교' then also finds '학교에서' and "
+                   "'학교가'. 'Anywhere' also finds the word inside other words, such as '고등학교'. Use this for "
+                   "languages written without spaces, such as Chinese."
+    }
 
 
 def folder_size(path='.'):

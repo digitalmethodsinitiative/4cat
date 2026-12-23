@@ -15,7 +15,8 @@ from yt_dlp import DownloadError
 from yt_dlp.utils import ExistingVideoReached, MaxDownloadsReached
 
 from backend.lib.processor import BasicProcessor
-from backend.lib.proxied_requests import FailedProxiedRequest
+from backend.lib.proxied_requests import (DelegatedRequestHandler, FailedProxiedRequest, NoProxiesAvailableError,
+                                          remove_proxy_credentials)
 from common.lib.compatibility import Compatibility
 from common.lib.exceptions import ProcessorInterruptedException, ProcessorException
 from common.lib.helpers import UserInput, UniqueFilenames, sets_to_lists, split_urls, urls_in_text
@@ -92,12 +93,21 @@ class VideoDownloaderPlus(BasicProcessor):
     extension = "zip"  # extension of result file, used internally and in UI
     media_type = "video"  # media type of the processor
 
+    # `also_indirect` is offered as an option only when the admin allows
+    # indirect downloads, but it is always read, and the Weibo downloader
+    # preset deliberately passes it, so declare that it is accepted
+    accepted_parameters = ("also_indirect",)
+
     # Shared list -- other download_* processors reuse this as VideoDownloaderPlus.followups
     # (and preferred_followups below reuses it), so it stays a named attribute.
     followups = ["audio-extractor", "metadata-viewer", "video-scene-detector", "preset-scene-timelines", "video-stack", "preset-video-hashes", "video-hasher-1", "video-frames"]
 
-    # any collector's csv/ndjson output (except sources with their own downloaders), plus the tiktok-metadata helper
-    compatibility = Compatibility(is_collector=True, types={"tiktok-video-downloader-metadata"}, excluded_types={"tiktok-search", "tiktok-urls-search", "telegram-search", "weibo-search"}, extensions={"csv", "ndjson"}, preferred_followups=followups)
+    # any collector's csv/ndjson output (except sources with their own downloaders)
+    compatibility = Compatibility(is_collector=True, excluded_types={"tiktok-search", "tiktok-urls-search", "telegram-search", "weibo-search"}, extensions={"csv", "ndjson"}, preferred_followups=followups)
+
+    # Whether the person running this processor chooses if yt-dlp is used, with the "non-direct videos" option.
+    # Downloaders for one platform (e.g. TikTok) decide that themselves.
+    user_chooses_yt_dlp = True
 
     references = [
         "[YT-DLP python package](https://github.com/yt-dlp/yt-dlp/#readme)",
@@ -147,8 +157,8 @@ class VideoDownloaderPlus(BasicProcessor):
             "help": "Allow indirect downloads",
             "tooltip": "Allow users to choose to download videos linked indirectly (e.g. embedded in a linked tweet, link to a YouTube video). "
                        "Enabling all can be confusing for users and download more than intended. Video downloaders for "
-                       "specific data sources (TikTok, Weibo) may still use yt-dlp on that platform's post pages, to replace "
-                       "video links that no longer work."
+                       "specific data sources still use yt-dlp on that platform's post pages: always for TikTok, and for "
+                       "Weibo to replace video links that no longer work."
         },
         "video-downloader.allow-multiple": {
             "type": UserInput.OPTION_TOGGLE,
@@ -177,6 +187,8 @@ class VideoDownloaderPlus(BasicProcessor):
         self.last_post_process_status = None
         self.warning_message = None
         self.yt_dlp_archive_map = None
+        # proxy of the current yt-dlp download, without its username and password
+        self.ytdlp_proxy = None
 
     @classmethod
     def get_options(cls, parent_dataset=None, config=None):
@@ -319,7 +331,11 @@ class VideoDownloaderPlus(BasicProcessor):
 
         if _preexisting_fallback_queue:
             num_fallback = len(_preexisting_fallback_queue)
-            self.dataset.update_status(f"Collected {len(urls)} urls, plus {num_fallback} post {'URL' if num_fallback == 1 else 'URLs'} to try with yt-dlp only.")
+            post_urls = f"{num_fallback} post {'URL' if num_fallback == 1 else 'URLs'}"
+            if urls:
+                self.dataset.update_status(f"Collected {len(urls)} urls, plus {post_urls} to try with yt-dlp only.")
+            else:
+                self.dataset.update_status(f"Collected {post_urls} to download with yt-dlp.")
         else:
             self.dataset.update_status('Collected %i urls.' % len(urls))
 
@@ -1005,6 +1021,10 @@ class VideoDownloaderPlus(BasicProcessor):
             "failed": 0,
         }
         
+        # yt-dlp borrows its proxies from the same pool as the direct
+        # downloads; read the proxy settings again, in case they were changed
+        self.manager.proxy_delegator.refresh_settings(self.config)
+
         for url in url_list:
             if self.interrupted:
                 raise ProcessorInterruptedException("Interrupted while downloading videos.")
@@ -1021,8 +1041,17 @@ class VideoDownloaderPlus(BasicProcessor):
             url_slug = self.staging_filenames.reserve(re.sub(r"[^0-9a-z]+", "_", url.lower())[:100])
             ydl_opts["outtmpl"] = str(results_path) + '/' + url_slug + '_%(autonumber)s.%(ext)s'
             
-            ytdlp_result = self._download_single_ytdlp(url, ydl_opts, urls_dict)
-            
+            try:
+                ytdlp_result = self._download_single_ytdlp(url, ydl_opts, urls_dict)
+            except NoProxiesAvailableError as e:
+                # this will not change for the next links, so stop here
+                urls_dict[url]["error"] = str(e)
+                self.dataset.log(str(e))
+                self.warning_message = f"Downloaded {self.downloaded_videos} videos. Stopped downloading with " \
+                                       f"yt-dlp, because no proxy could be used for it."
+                self.dataset.update_status(self.warning_message)
+                break
+
             results["processed"] += 1
             
             if ytdlp_result["success"]:
@@ -1044,7 +1073,41 @@ class VideoDownloaderPlus(BasicProcessor):
 
     def _download_single_ytdlp(self, url, ydl_opts, urls_dict):
         """
-        Download a single URL using YT-DLP
+        Download a single URL using YT-DLP, through one of 4CAT's proxies
+
+        yt-dlp makes its own requests, so it cannot go through 4CAT's queue of
+        proxied requests. Instead it borrows one proxy from the same pool for
+        the whole download. The page, the video file and anything ffmpeg
+        downloads for it then all come from the same address, and the pool's
+        limit per website still applies. Only http:// proxies are used: when
+        ffmpeg does the downloading (e.g. for some streams), it ignores other
+        kinds of proxy and connects directly.
+
+        :param str url: URL to download
+        :param dict ydl_opts: YT-DLP options
+        :param dict urls_dict: URLs dictionary to update
+        :return dict: Result dictionary with a `success` flag, and a `site_error` flag for failures that suggest the
+        website is not letting us download
+        """
+        with self.manager.proxy_delegator.borrow_proxy(url, only_schemes=("http://",),
+                                                       on_wait=self._stop_if_interrupted) as proxy:
+            ydl_opts = dict(ydl_opts)
+            if proxy != DelegatedRequestHandler.PROXY_LOCALHOST:
+                ydl_opts["proxy"] = proxy
+            self.ytdlp_proxy = remove_proxy_credentials(proxy)
+
+            return self._run_ytdlp(url, ydl_opts, urls_dict)
+
+    def _stop_if_interrupted(self):
+        """
+        Stop if the processor was interrupted, e.g. while waiting for a proxy
+        """
+        if self.interrupted:
+            raise ProcessorInterruptedException("Interrupted while downloading videos.")
+
+    def _run_ytdlp(self, url, ydl_opts, urls_dict):
+        """
+        Download a single URL using YT-DLP, with the given options
 
         :param str url: URL to download
         :param dict ydl_opts: YT-DLP options
@@ -1070,7 +1133,10 @@ class VideoDownloaderPlus(BasicProcessor):
                 self.dataset.log(f"Already downloaded video associated with: {url}")
                 # Try to retrieve info about the existing video
                 try:
-                    with yt_dlp.YoutubeDL({"socket_timeout": 30}) as ydl2:
+                    info_opts = {"socket_timeout": 30}
+                    if "proxy" in ydl_opts:
+                        info_opts["proxy"] = ydl_opts["proxy"]
+                    with yt_dlp.YoutubeDL(info_opts) as ydl2:
                         info2 = ydl2.extract_info(url, download=False)
                         if info2:
                             archive_key = info2.get('extractor') + info2.get('id')
@@ -1245,7 +1311,8 @@ class VideoDownloaderPlus(BasicProcessor):
             self.videos_downloaded_from_url.add(info_dict.get('_filename', {}))
             file = {
                 "filename": Path(info_dict.get('_filename')).name,
-                "metadata": info_dict,
+                # which proxy was used, without its username and password
+                "metadata": {**info_dict, "proxy": self.ytdlp_proxy} if self.ytdlp_proxy else info_dict,
                 "success": True
             }
             self.url_files[info_dict.get('_filename', {})] = file
@@ -1374,8 +1441,9 @@ class VideoDownloaderPlus(BasicProcessor):
         if consecutive_errors < 5:
             return None
             
-        # in a preset (e.g. for TikTok or Weibo), the non-direct videos setting is not the user's to change
-        if also_indirect != "none" and not self.is_running_in_preset:
+        # in a preset (e.g. for Weibo) or a downloader for one platform (e.g. TikTok), the non-direct videos setting
+        # is not the user's to change
+        if also_indirect != "none" and self.user_chooses_yt_dlp and not self.is_running_in_preset:
             message = f"Downloaded {self.downloaded_videos} videos. Errors {consecutive_errors} consecutive times; try deselecting the non-direct videos setting"
         else:
             message = f"Downloaded {self.downloaded_videos} videos. Errors {consecutive_errors} consecutive times; check logs to ensure video URLs are working links and you are not being blocked."

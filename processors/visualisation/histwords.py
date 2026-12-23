@@ -67,6 +67,7 @@ class HistWordsVectorSpaceVisualiser(BasicProcessor):
         return {
             "words": {
                 "type": UserInput.OPTION_TEXT,
+                "mandatory": True,
                 "help": "Word(s)",
                 "tooltip": "Nearest neighbours for these words will be charted, and the position of the words will be highlighted"
             },
@@ -78,7 +79,7 @@ class HistWordsVectorSpaceVisualiser(BasicProcessor):
                     "PCA": "PCA",
                     "TruncatedSVD": "Truncated SVD (randomised, 5 iterations)"
                 },
-                "default": "tsne"
+                "default": "t-SNE"
             },
             "num-words": {
                 "type": UserInput.OPTION_TEXT,
@@ -92,7 +93,10 @@ class HistWordsVectorSpaceVisualiser(BasicProcessor):
                 "type": UserInput.OPTION_TEXT,
                 "help": "Similarity threshold",
                 "tooltip": "Decimal value between 0 and 1; only neighbours with a higher similarity score than this will be included",
-                "default": "0.3"
+                "coerce_type": float,
+                "default": 0.3,
+                "min": -1,
+                "max": 1
             },
             "overlay": {
                 "type": UserInput.OPTION_TOGGLE,

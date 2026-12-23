@@ -62,7 +62,8 @@ class ClarifaiAPIFetcher(BasicProcessor):
                 "type": UserInput.OPTION_TEXT,
                 "help": "Images to process (0 = all)",
                 "cache": True,
-                "sensitive": True,
+                "coerce_type": int,
+                "min": 0,
                 "default": 0
             },
             "api_key": {
@@ -70,6 +71,7 @@ class ClarifaiAPIFetcher(BasicProcessor):
                 "help": "API Key",
                 "cache": True,
                 "sensitive": True,
+                "mandatory": True,
                 "tooltip": "The API key for your Clarifai account. You'll need to go to clarifai.com and create a new "
                         "project to generate a key."
             },
@@ -99,8 +101,10 @@ class ClarifaiAPIFetcher(BasicProcessor):
             "annotation_threshold": {
                 "type": UserInput.OPTION_TEXT,
                 "help": "Only add labels above this confidence",
-                "default": "0.95",
-                "coerce_type": "float",
+                "default": 0.95,
+                "coerce_type": float,
+                "min": 0,
+                "max": 1,
                 "requires": "save_annotations==true"
             },
             "csv_info": {

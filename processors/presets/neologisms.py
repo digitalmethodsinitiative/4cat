@@ -39,6 +39,7 @@ class NeologismExtractor(ProcessorPreset):
             },
             "columns": {
                 "type": UserInput.OPTION_TEXT,
+                "mandatory": True,
                 "help": "Column(s) from which to extract neologisms",
                 "tooltip": "Each enabled column will be treated as a separate item to tokenise. Columns must contain text."
             },
@@ -50,7 +51,9 @@ class NeologismExtractor(ProcessorPreset):
             options["columns"]["options"] = {v: v for v in columns}
             default_options = [default for default in ["body", "text", "subject"] if default in columns]
             if default_options:
-                options["columns"]["default"] = default_options.pop(0)
+                # a list: this is a multi-select, so its default is a set of
+                # selected options, not a single one
+                options["columns"]["default"] = default_options[:1]
 
         return options
 
@@ -69,7 +72,6 @@ class NeologismExtractor(ProcessorPreset):
                 "type": "tokenise-posts",
                 "parameters": {
                     "stem": False,
-                    "strip_symbols": True,
                     "lemmatise": False,
                     "docs_per": timeframe,
                     "columns": columns,
@@ -85,7 +87,6 @@ class NeologismExtractor(ProcessorPreset):
             {
                 "type": "vector-ranker",
                 "parameters": {
-                    "amount": True,
                     "top": 15,
                 }
             }

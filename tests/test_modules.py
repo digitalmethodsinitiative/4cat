@@ -112,7 +112,10 @@ def test_module_collector(logger, fourcat_modules):
         logger.error(f"Unable to import modules: {', '.join(fourcat_modules.missing_modules.keys())}")
     else:
         logger.info("No missing modules")
+    if fourcat_modules.failed_modules:
+        logger.error(f"Modules with errors: {fourcat_modules.failed_modules}")
     assert len(fourcat_modules.missing_modules) == 0
+    assert len(fourcat_modules.failed_modules) == 0
 
 
 @pytest.fixture
@@ -188,6 +191,31 @@ def mock_dataset(mock_dataset_database, fourcat_modules):
         yield dataset
 
 
+@pytest.fixture
+def mock_dataset_with_columns(mock_dataset_database, fourcat_modules):
+    """
+    A parent dataset that has columns
+
+    Processors routinely build their options differently when the parent has
+    columns: a plain text field becomes a list of columns to pick from, and a
+    default is chosen out of those columns. get_columns() returns nothing when
+    there is no result file to read, as with the mock dataset above, so that
+    whole branch of get_options() never runs - and the options it produces go
+    unchecked. This parent reports columns so those options are built too.
+    """
+    from common.lib.dataset import DataSet
+
+    columns = ["id", "thread_id", "timestamp", "body", "subject", "author", "image_url", "video_hash"]
+    with patch.object(DataSet, "refresh_owners", return_value=None), \
+         patch.object(DataSet, "get_parent", return_value=MagicMock(type="test_parent")):
+        dataset = DataSet(key="test_dataset", db=mock_dataset_database, modules=fourcat_modules)
+        # give the columns to this dataset only, rather than to every DataSet:
+        # the column-less parent is used in the same test and has to keep
+        # reporting none, or both parents would be the same thing
+        dataset.get_columns = lambda annotation_columns=True: columns
+        yield dataset
+
+
 @pytest.mark.dependency(depends=["test_module_collector"])
 def test_processors(logger, fourcat_modules, mock_job, mock_job_queue, mock_dataset, mock_database, mock_basic_config):
     """
@@ -252,6 +280,149 @@ def test_processors(logger, fourcat_modules, mock_job, mock_job_queue, mock_data
         pytest.fail(f"The following processors failed: {names}\n{failure_messages}")
     else:
         logger.info("All processors passed successfully.")
+
+
+@pytest.mark.dependency(depends=["test_module_collector"])
+def test_option_default_validity(logger, fourcat_modules, mock_job, mock_job_queue, mock_dataset,
+                                 mock_dataset_with_columns, mock_database, mock_basic_config):
+    """
+    Every option's declared default must be valid under that option's own
+    rules. A bad default -- a number outside its own min/max, a coerce_type
+    that is not a callable type, a multi-value default that is not a list,
+    unparseable JSON -- is a mistake in the option definition, not user input,
+    and should never reach a user. Catch those here instead.
+
+    Options are checked for a parent dataset with and without columns, because
+    a processor commonly offers different options for each: without columns a
+    field may be plain text, and with them the same field becomes a list of
+    columns to choose from, with a default picked out of those columns. Only
+    checking one of the two leaves the other's options unchecked.
+
+    Uses UserInput.validate_default. Membership of choice/multi defaults in
+    option lists that are built from the parent dataset at runtime is
+    intentionally not checked (it cannot be verified out of context).
+    """
+    from common.lib.user_input import UserInput
+
+    problems = []
+    for parent_description, parent in (("no columns", mock_dataset),
+                                       ("with columns", mock_dataset_with_columns)):
+        for processor_name, processor_class in fourcat_modules.processors.items():
+            try:
+                options = processor_class.get_options(parent_dataset=parent, config=mock_basic_config)
+            except Exception:
+                # a failing get_options is test_processors' concern, not this test's
+                continue
+
+            if not isinstance(options, dict):
+                continue
+
+            for option_name, settings in options.items():
+                if not isinstance(settings, dict):
+                    continue
+                problem = UserInput.validate_default(settings)
+                if problem:
+                    logger.error(f"{processor_name} option '{option_name}' (parent {parent_description}): {problem}")
+                    problems.append(f"{processor_name}.{option_name} (parent {parent_description}): {problem}")
+
+    if problems:
+        pytest.fail("The following option defaults are invalid:\n" + "\n".join(problems))
+    else:
+        logger.info("All option defaults are valid.")
+
+
+@pytest.mark.dependency(depends=["test_module_collector"])
+def test_option_keys_known(logger, fourcat_modules, mock_job, mock_job_queue, mock_dataset,
+                           mock_dataset_with_columns, mock_database, mock_basic_config):
+    """
+    Every key in an option's settings dictionary must be one the framework
+    understands. An unknown key (e.g. 'coerce' instead of 'coerce_type') is
+    silently ignored at parse time, so the setting it was meant to express
+    quietly has no effect. Catch those typos here.
+
+    Checked for a parent dataset with and without columns, since a processor
+    may offer different options for each (see test_option_default_validity).
+
+    See UserInput.KNOWN_OPTION_KEYS for the recognised set.
+    """
+    from common.lib.user_input import UserInput
+
+    problems = []
+    for parent_description, parent in (("no columns", mock_dataset),
+                                       ("with columns", mock_dataset_with_columns)):
+        for processor_name, processor_class in fourcat_modules.processors.items():
+            try:
+                options = processor_class.get_options(parent_dataset=parent, config=mock_basic_config)
+            except Exception:
+                continue
+
+            if not isinstance(options, dict):
+                continue
+
+            for option_name, settings in options.items():
+                unknown = UserInput.unknown_option_keys(settings)
+                if unknown:
+                    logger.error(f"{processor_name} option '{option_name}' (parent {parent_description}): "
+                                 f"unknown key(s) {unknown}")
+                    problems.append(f"{processor_name}.{option_name} (parent {parent_description}): "
+                                    f"unknown key(s) {', '.join(unknown)}")
+
+    if problems:
+        pytest.fail("The following options have unrecognised keys:\n" + "\n".join(problems))
+    else:
+        logger.info("All option keys are recognised.")
+
+
+def test_parse_all_warns_about_a_bad_default_but_does_not_correct_it():
+    """
+    An option's default is set by us, so an invalid one is our bug and
+    developers are warned about it. It is deliberately not corrected quietly:
+    the form pre-fills defaults, so silently replacing the value would run the
+    analysis on something the user never chose and cannot see, which is worse
+    than an error. It is reported like any other invalid value instead.
+    """
+    from common.lib.user_input import UserInput
+    from common.lib.exceptions import QueryParametersException
+
+    options = {"threshold": {
+        "type": UserInput.OPTION_TEXT,
+        "help": "Threshold",
+        "coerce_type": float,
+        "default": 27.0,  # invalid: above the max below
+        "min": 0,
+        "max": 5,
+    }}
+    log = MagicMock()
+
+    # the form pre-fills the (bad) default and submits it back
+    with pytest.raises(QueryParametersException):
+        UserInput.parse_all(options, {"option-threshold": "27.0"}, silently_correct=False, log=log)
+
+    assert log.warning.called, "developers should be warned about the bad default"
+
+
+def test_parse_all_error_names_the_option():
+    """
+    A genuine user error should say which option it is about, rather than a
+    bare 'Provide a value of 5 or lower.' with no context.
+    """
+    from common.lib.user_input import UserInput
+    from common.lib.exceptions import QueryParametersException
+
+    options = {"cd_threshold": {
+        "type": UserInput.OPTION_TEXT,
+        "help": "Pixel intensity delta threshold",
+        "coerce_type": float,
+        "default": 1.0,  # valid, so the value below is the user's own doing
+        "min": 0,
+        "max": 5,
+    }}
+
+    with pytest.raises(QueryParametersException) as raised:
+        UserInput.parse_all(options, {"option-cd_threshold": "99"}, silently_correct=False)
+
+    assert "Pixel intensity delta threshold" in str(raised.value)
+
 
 @pytest.mark.dependency(depends=["test_module_collector"])
 def test_compatibility_coverage(logger, fourcat_modules):
@@ -407,6 +578,384 @@ def test_datasources(logger, fourcat_modules, mock_job, mock_job_queue, mock_dat
         pytest.fail(f"The following datasources failed: {names}\n{failure_messages}")
     else:
         logger.info("All datasources passed successfully.")
+
+
+@pytest.mark.dependency(depends=["test_module_collector"])
+def test_validate_query_declarations(logger, fourcat_modules):
+    """
+    validate_query is always called on the class, never on an instance, so
+    any worker that defines its own must make it a @staticmethod. A plain
+    method happens to work when called on the class, but binds the query
+    dictionary to `self` as soon as it is called on an instance, so enforce
+    the decorator here.
+    """
+    import inspect
+    from backend.lib.processor import BasicProcessor
+
+    offenders = []
+    for name, worker in fourcat_modules.processors.items():
+        if worker.validate_query is BasicProcessor.validate_query:
+            # inherits the store-as-is default; nothing declared to check
+            continue
+
+        declaration = inspect.getattr_static(worker, "validate_query")
+        if not isinstance(declaration, staticmethod):
+            offenders.append(name)
+
+    assert not offenders, (
+        "These workers define validate_query without @staticmethod; it is called on the "
+        f"class, so it must be a static method: {sorted(set(offenders))}"
+    )
+
+
+@pytest.mark.dependency(depends=["test_module_collector"])
+def test_option_declarations(logger, fourcat_modules, mock_dataset, mock_basic_config):
+    """
+    Option defaults are stored and filled in exactly as declared - they skip
+    the type parsing that user input gets - so a wrongly typed default shows
+    up as a confusing runtime value instead of an error. Check the
+    declarations themselves: toggles need a True/False default, a choice
+    default must be one of the choices, text options with a min/max are
+    treated as numbers so their default must be a number, and multi-choice
+    defaults must be lists.
+    """
+    from common.lib.helpers import UserInput
+
+    problems = []
+    for name, worker in fourcat_modules.processors.items():
+        try:
+            options = worker.get_options(parent_dataset=mock_dataset, config=mock_basic_config)
+        except Exception:
+            # get_options failures are already reported by test_processors
+            continue
+
+        for option, settings in (options or {}).items():
+            if not isinstance(settings, dict):
+                problems.append((name, option, "option settings are not a dictionary"))
+                continue
+
+            option_type = settings.get("type")
+            default = settings.get("default")
+
+            if option_type in (UserInput.OPTION_TOGGLE, UserInput.OPTION_ANNOTATION):
+                if "default" in settings and not isinstance(default, bool):
+                    problems.append((name, option, f"toggle default should be True or False, not {default!r}"))
+
+            elif option_type == UserInput.OPTION_CHOICE:
+                choices = settings.get("options", {})
+                if isinstance(choices, dict) and choices and all(isinstance(choice, dict) for choice in choices.values()):
+                    # choices grouped into categories: the real values are the inner keys
+                    choices = [value for group in choices.values() for value in group]
+                if "default" in settings and choices and default not in choices:
+                    problems.append((name, option, f"default {default!r} is not one of the choices"))
+
+            elif option_type in (UserInput.OPTION_TEXT, UserInput.OPTION_TEXT_LARGE, UserInput.OPTION_HUE):
+                if ("min" in settings or "max" in settings) and "default" in settings \
+                        and not isinstance(default, (int, float)):
+                    problems.append((name, option, f"option has a min/max so its value is treated as a number, but the default is {default!r}"))
+
+            elif option_type in (UserInput.OPTION_MULTI, UserInput.OPTION_MULTI_SELECT):
+                if "default" in settings and default is not None and not isinstance(default, (list, tuple)):
+                    problems.append((name, option, f"default for a multiple-choice option should be a list, not {default!r}"))
+
+    if problems:
+        report = "\n".join(f"{name} / {option}: {problem}" for name, option, problem in sorted(problems))
+        pytest.fail(f"{len(problems)} option declaration(s) have defaults that do not match their type:\n{report}")
+    else:
+        logger.info("All option declarations look consistent.")
+
+
+def test_parse_all_gated_options():
+    """
+    Options with a "requires" condition are only part of the parsed input when
+    their condition is met - whether or not the (hidden) form field was
+    submitted. This keeps the stored parameters honest: a missing key means
+    the user never saw the option, a present key means they chose a value or
+    its default applies. At run time, self.parameters fills every declared
+    option regardless (so plain reads are always safe); the stored honesty is
+    exposed to workers through BasicProcessor.option_given().
+    """
+    from common.lib.user_input import UserInput
+
+    options = {
+        "gate": {"type": UserInput.OPTION_TOGGLE, "default": False},
+        "gated": {"type": UserInput.OPTION_TEXT, "default": ",", "requires": "gate==true"},
+        "gated_toggle": {"type": UserInput.OPTION_TOGGLE, "default": True, "requires": "gate==true"},
+        "plain": {"type": UserInput.OPTION_TEXT, "default": "x"},
+    }
+
+    # gate off, gated fields not submitted: gated options are absent, not defaulted
+    parsed = UserInput.parse_all(options, {"option-plain": "y"})
+    assert parsed == {"gate": False, "plain": "y"}
+
+    # gate off, gated field submitted anyway (e.g. hidden field still posts):
+    # still absent. (plain must be submitted: a missing non-gated option is an
+    # incomplete submission and raises)
+    parsed = UserInput.parse_all(options, {"option-plain": "y", "option-gated": ";"})
+    assert "gated" not in parsed and "gated_toggle" not in parsed
+
+    # gate on: the gated text field is parsed; the gated toggle is absent from
+    # the submission, which for a toggle simply means unchecked
+    parsed = UserInput.parse_all(options, {"option-gate": "on", "option-plain": "y", "option-gated": ";"})
+    assert parsed["gated"] == ";" and parsed["gated_toggle"] is False and parsed["gate"] is True
+
+
+def test_get_validated_query_flags_stored_none():
+    """
+    get_validated_query is the doorway between validate_query and the stored
+    dataset parameters. It warns when a validate_query stores None for an
+    option that was not part of the submission (the query.get() mistake in a
+    rebuilt dictionary), and refuses a validate_query that returns nothing.
+    """
+    from backend.lib.processor import BasicProcessor
+    from common.lib.exceptions import ProcessorException
+
+    class Rebuilder(BasicProcessor):
+        type = "rebuilder-test"
+
+        def process(self):
+            pass
+
+        @staticmethod
+        def validate_query(query, request, config):
+            return {"kept": query.get("kept"), "junk": query.get("junk")}
+
+    log = MagicMock()
+    result = Rebuilder.get_validated_query({"kept": "value"}, None, None, log=log)
+    assert result == {"kept": "value", "junk": None}
+    log.warning.assert_called_once()
+    assert "junk" in log.warning.call_args[0][0]
+
+    log = MagicMock()
+    Rebuilder.get_validated_query({"kept": "value", "junk": "given"}, None, None, log=log)
+    log.warning.assert_not_called()
+
+    # framework-injected transient keys are stripped from the stored result,
+    # even when validate_query returns them (e.g. a modify-in-place worker)
+    class PassThrough(BasicProcessor):
+        type = "passthrough-test"
+
+        def process(self):
+            pass
+
+        @staticmethod
+        def validate_query(query, request, config):
+            return query
+
+    result = PassThrough.get_validated_query({"kept": "value", "frontend-confirm": True}, None, None)
+    assert result == {"kept": "value"}
+
+    class Forgetful(BasicProcessor):
+        type = "forgetful-test"
+
+        def process(self):
+            pass
+
+        @staticmethod
+        def validate_query(query, request, config):
+            pass
+
+    with pytest.raises(ProcessorException):
+        Forgetful.get_validated_query({}, None, None)
+
+
+def test_warn_unexpected_parameters():
+    """
+    Programmatically-queued datasets (preset pipelines, `next` chains) are not
+    validated like user queries, so a parameter meant for another processor or
+    misspelled is silently ignored. warn_unexpected_parameters logs a warning
+    for any key the target processor doesn't declare, while treating framework
+    keys and `_`-prefixed internal plumbing as expected. It never raises.
+    """
+    from backend.lib.processor import BasicProcessor
+
+    def config_with_dev_mode(enabled):
+        cfg = MagicMock()
+        cfg.get = MagicMock(side_effect=lambda key, default=None, **kw: enabled if key == "dev.mode" else default)
+        return cfg
+
+    dev_on = config_with_dev_mode(True)
+
+    processor = MagicMock()
+    processor.type = "tokenise-posts"
+    processor.get_options.return_value = {"docs_per": {}, "columns": {}}
+
+    # a key the processor doesn't declare is flagged; declared, framework, and
+    # underscore-prefixed keys are not
+    log = MagicMock()
+    BasicProcessor.warn_unexpected_parameters(
+        processor,
+        {"docs_per": "month", "columns": "body", "timeframe": "x",
+         "next": [], "attach_to": "k", "_internal": 1},
+        parent_dataset=None, config=dev_on, log=log)
+    log.warning.assert_called_once()
+    assert "timeframe" in log.warning.call_args[0][0]
+
+    # nothing unexpected -> no warning
+    log = MagicMock()
+    BasicProcessor.warn_unexpected_parameters(
+        processor, {"docs_per": "month"}, parent_dataset=None, config=dev_on, log=log)
+    log.warning.assert_not_called()
+
+    # a key the target reads but does not declare, listed in accepted_parameters,
+    # is not flagged (e.g. a config-gated option a preset deliberately passes)
+    processor.accepted_parameters = ("also_indirect",)
+    log = MagicMock()
+    BasicProcessor.warn_unexpected_parameters(
+        processor, {"docs_per": "month", "also_indirect": "all"},
+        parent_dataset=None, config=dev_on, log=log)
+    log.warning.assert_not_called()
+
+    # dev mode off -> no warning, even for an unexpected key
+    log = MagicMock()
+    BasicProcessor.warn_unexpected_parameters(
+        processor, {"timeframe": "x"}, parent_dataset=None, config=config_with_dev_mode(False), log=log)
+    log.warning.assert_not_called()
+
+    # a processor whose get_options raises must not raise here
+    broken = MagicMock()
+    broken.type = "broken"
+    broken.get_options.side_effect = RuntimeError("boom")
+    log = MagicMock()
+    BasicProcessor.warn_unexpected_parameters(
+        broken, {"anything": 1}, parent_dataset=None, config=dev_on, log=log)
+    log.warning.assert_not_called()
+
+
+def test_remove_sensitive_parameters_from_next(mock_dataset):
+    """
+    Sensitive values queued for follow-up processors in a dataset's `next`
+    chain (e.g. an API key a follow-up needs) must be removed from the stored
+    record once the follow-up datasets exist and hold their own copy. Nested
+    chains are cleaned recursively; non-sensitive values are left in place.
+    """
+    fake_processor = MagicMock()
+    fake_processor.get_options.return_value = {
+        "api_key": {"sensitive": True},
+        "amount": {},
+    }
+    mock_dataset.modules = MagicMock()
+    mock_dataset.modules.processors = {"fake-proc": fake_processor}
+
+    mock_dataset.parameters = {
+        "next": [{
+            "type": "fake-proc",
+            "parameters": {
+                "api_key": "SECRET",
+                "amount": 5,
+                "next": [{
+                    "type": "fake-proc",
+                    "parameters": {"api_key": "ALSO_SECRET", "amount": 9},
+                }],
+            },
+        }],
+    }
+
+    mock_dataset.remove_sensitive_parameters_from_next(config=None)
+
+    top = mock_dataset.parameters["next"][0]["parameters"]
+    assert "api_key" not in top, "top-level sensitive key should be removed"
+    assert top["amount"] == 5, "non-sensitive key should be kept"
+    nested = top["next"][0]["parameters"]
+    assert "api_key" not in nested, "nested sensitive key should be removed"
+    assert nested["amount"] == 9, "nested non-sensitive key should be kept"
+
+
+def test_remove_sensitive_parameters(mock_dataset):
+    """
+    Sensitive option values (e.g. API keys) must be removed from a dataset's
+    own stored parameters as soon as it runs. The options are resolved from
+    both the processor that produced the dataset and the one matching its
+    current type (these can differ once a filter has adopted a new type), so a
+    sensitive option declared by either is scrubbed while non-sensitive values
+    are left in place.
+    """
+    producer = MagicMock()
+    producer.get_options.return_value = {"api_key": {"sensitive": True}, "amount": {}}
+    own = MagicMock()
+    own.get_options.return_value = {"session_token": {"sensitive": True}}
+
+    mock_dataset.get_producer_processor = MagicMock(return_value=producer)
+    mock_dataset.get_own_processor = MagicMock(return_value=own)
+
+    deleted = []
+    mock_dataset.delete_parameter = MagicMock(side_effect=deleted.append)
+
+    mock_dataset.remove_sensitive_parameters(config=None)
+
+    # a sensitive option declared by either processor is removed; the
+    # non-sensitive one is left untouched
+    assert set(deleted) == {"api_key", "session_token"}
+    assert "amount" not in deleted
+
+
+def test_retry_of_finished_dataset_cleans_next(monkeypatch):
+    """
+    If a worker crashes after finishing its dataset, the retry should still
+    remove sensitive values from the `next` chain before closing the job.
+    """
+    from backend.lib import processor
+
+    class Finished(processor.BasicProcessor):
+        type = "finished-test"
+
+        def process(self):
+            raise AssertionError("a finished dataset should not be processed again")
+
+    dataset = MagicMock()
+    dataset.data = {}
+    dataset.parameters = {}
+    dataset.is_finished.return_value = True
+    for name in ("DataSet", "User", "ConfigWrapper", "get_software_commit"):
+        monkeypatch.setattr(processor, name, MagicMock(return_value=dataset if name == "DataSet" else MagicMock()))
+
+    worker = Finished.__new__(Finished)
+    worker.log, worker.db, worker.modules, worker.config, worker.job = (MagicMock() for _ in range(5))
+    worker.interrupted = False
+    worker.source_dataset = None
+
+    worker.work()
+
+    dataset.remove_sensitive_parameters_from_next.assert_called_once()
+    worker.job.finish.assert_called_once()
+
+
+def test_search_does_not_log_credentials():
+    """
+    Search workers log the parameters they run with. That log line should not
+    contain credentials: not the values of sensitive options, not Telegram's
+    `api_` options, and not the API keys of queued follow-up processors.
+    """
+    from backend.lib.search import Search
+
+    class LoggingSearch(Search):
+        type = "logging-test-search"
+
+        @classmethod
+        def get_options(cls, parent_dataset=None, config=None):
+            return {"query": {}, "password": {"sensitive": True}, "api_hash": {}}
+
+        def get_items(self, query):
+            return None
+
+    worker = LoggingSearch.__new__(LoggingSearch)
+    worker.log = MagicMock()
+    worker.config = MagicMock()
+    worker.dataset = MagicMock()
+    worker.parameters = {
+        "query": "visible",
+        "password": "SECRET",
+        "api_hash": "SECRET",
+        "next": [{"type": "audio-to-text", "parameters": {"api_key": "SECRET"}}],
+    }
+
+    worker.process()
+
+    logged = worker.log.info.call_args[0][0]
+    assert "visible" in logged
+    assert "SECRET" not in logged
+    # the worker itself still needs these values
+    assert worker.parameters["password"] == "SECRET" and worker.parameters["next"]
 
 
 def test_dataset_finish_raises_on_double_finish(mock_dataset):

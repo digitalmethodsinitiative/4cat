@@ -31,7 +31,10 @@ class ModuleCollector:
     process-wide through its module cache.
     """
     ignore = []
+    # Python packages that are not installed, and the modules that need them
     missing_modules = {}
+    # modules that could not be loaded for another reason, and the error
+    failed_modules = {}
     log_buffer = None
     config = None
 
@@ -299,11 +302,7 @@ class ModuleCollector:
                     except (SyntaxError, ImportError) as e:
                         # this is fine, just ignore this data source and give a heads up
                         self.ignore.append(module_name)
-                        key_name = e.name if hasattr(e, "name") else module_name
-                        if key_name not in self.missing_modules:
-                            self.missing_modules[key_name] = [module_name]
-                        else:
-                            self.missing_modules[key_name].append(module_name)
+                        self.add_failed_import(module_name, e)
                         continue
 
                     # see if module contains the right type of content by looping
@@ -354,15 +353,61 @@ class ModuleCollector:
                                          sorted_processors[item].category)}
 
         # Give a heads-up if not all modules were installed properly
-        if self.missing_modules:
-            warning = "Warning: Not all modules could be found, which might cause data sources and modules to not " \
-                      "function.\nMissing modules:\n"
-            for missing_module, processor_list in self.missing_modules.items():
-                warning += "\t%s (for %s)\n" % (missing_module, ", ".join(processor_list))
-
-            self.log_buffer += warning
+        self.log_buffer += self.get_failed_import_warning()
 
         self.processors = categorised_processors
+
+    def add_failed_import(self, module_name, error):
+        """
+        Remember why a module could not be loaded
+
+        A package that is not installed is kept apart from other errors,
+        because installing 4CAT's dependencies fixes it. That does not help if
+        a file of 4CAT itself is missing, or if a file contains a mistake.
+
+        :param str module_name:  Module that could not be loaded
+        :param Exception error:  Error raised while importing it
+        """
+        if isinstance(error, ModuleNotFoundError) and error.name:
+            top_level = error.name.split(".")[0]
+            if not self.config.get("PATH_ROOT").joinpath(top_level).is_dir():
+                self.missing_modules.setdefault(error.name, set()).add(module_name)
+                return
+
+        self.failed_modules[module_name] = f"{type(error).__name__}: {error}"
+
+    def get_failed_import_warning(self):
+        """
+        Describe which modules could not be loaded, and what to do about it
+
+        :return str:  Warning for the log, empty if everything was loaded
+        """
+        if not self.missing_modules and not self.failed_modules:
+            return ""
+
+        warning = "Some modules could not be loaded. Their processors and data sources are not available.\n"
+
+        if self.missing_modules:
+            warning += "Python packages that are not installed:\n"
+            for package, needed_by in self.missing_modules.items():
+                warning += f"\t{package} (needed by {', '.join(sorted(needed_by))})\n"
+
+            command = "python3 helper-scripts/migrate.py --no-migrate"
+            if self.config.get("USING_DOCKER"):
+                warning += ("To install them, run these commands and then restart both containers:\n"
+                            f"\tin the backend container: {command}\n"
+                            f"\tin the frontend container: {command} --component frontend\n")
+            else:
+                warning += f"To install them, run this command in the 4CAT folder and then restart 4CAT:\n\t{command}\n"
+            warning += ("If this does not help, the package may be missing from setup.py or the extension's "
+                        "requirements.txt.\n")
+
+        if self.failed_modules:
+            warning += "Modules with errors:\n"
+            for module_name, error in self.failed_modules.items():
+                warning += f"\t{module_name}: {error}\n"
+
+        return warning
 
     def load_datasources(self):
         """
@@ -382,7 +427,7 @@ class ModuleCollector:
             try:
                 datasource = importlib.import_module(module_name)
             except ImportError as e:
-                self.log_buffer += "Could not import %s: %s\n" % (module_name, e)
+                self.add_failed_import(module_name, e)
                 return
 
             if getattr(datasource, "DATASOURCE_DISABLED", False):

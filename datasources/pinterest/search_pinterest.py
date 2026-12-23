@@ -74,6 +74,12 @@ class SearchPinterest(Search):
 
         post_id = post.get("entityId", post["id"])
 
+        # Pins from Pinterest's GraphQL API name their keys in camelCase, pins
+        # from its REST API in snake_case
+        native_creator = post.get("nativeCreator") or post.get("native_creator")
+        # Some pins come without a board: null, or no board key at all
+        board = post.get("board") or {}
+
         if "imageSpec_orig" in post:
             image_url = post["imageSpec_orig"]["url"]
         else:
@@ -89,15 +95,15 @@ class SearchPinterest(Search):
             "thread_id": post_id,
             "author": post["pinner"]["username"],
             "author_fullname": post["pinner"].get("fullName", post["pinner"].get("full_name", "")),
-            "author_original": post["nativeCreator"]["username"] if post.get("nativeCreator") else post["pinner"]["username"],
+            "author_original": native_creator["username"] if native_creator else post["pinner"]["username"],
             "body": post.get("description", "").strip(),
             "subject": post["title"].strip(),
-            "ai_description": post.get("auto_alt_text", ""),
+            "ai_description": post.get("autoAltText") or post.get("auto_alt_text") or "",
             "pinner_original": post["originPinner"]["fullName"] if post.get("originPinner") else "",
             "pinner_via": post["viaPinner"]["fullName"] if post.get("viaPinner") else "",
-            "board": post["board"]["name"],
-            "board_pins": post["board"].get("pinCount", post["board"].get("pin_count")),
-            "board_url": f"https://www.pinterest.com{post['board']['url']}",
+            "board": board.get("name", ""),
+            "board_pins": board.get("pinCount", board.get("pin_count")),
+            "board_url": f"https://www.pinterest.com{board['url']}" if board.get("url") else "",
             "timestamp": str_timestamp,
             "idea_tags": ",".join(post["pinJoin"]["visualAnnotation"]) if post.get("pinJoin") else "",
             "url": f"https://www.pinterest.com/pin/{post_id}",

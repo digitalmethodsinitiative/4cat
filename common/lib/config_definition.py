@@ -9,7 +9,6 @@ The order of th dictionary below determines the order of the settings in the int
 
 """
 from common.lib.user_input import UserInput
-import re
 
 config_definition = {
     "datasources.intro": {
@@ -363,6 +362,15 @@ config_definition = {
         "tooltip": "Slack callback URL to use for alerts",
         "global": True
     },
+    # developer options
+    "dev.mode": {
+        "type": UserInput.OPTION_TOGGLE,
+        "default": False,
+        "help": "Developer mode",
+        "tooltip": "Enables extra developer-facing diagnostics that are not needed for normal operation, e.g. additional "
+                   "logging useful when creating new data sources or processors.",
+        "global": True
+    },
     "mail.admin_email": {
         "type": UserInput.OPTION_TEXT,
         "default": "",
@@ -516,6 +524,7 @@ config_definition = {
     "flask.secret_key": {
         "type": UserInput.OPTION_TEXT,
         "default": "please change me... please...",
+        "mandatory": True,
         "help": "Secret key",
         "tooltip": "Secret key for Flask, used for session cookies",
         "global": True
@@ -610,7 +619,7 @@ config_definition = {
         "type": UserInput.OPTION_MULTI_OPTION,
         "default": {
             "thirdparty-models": {
-                "name": "Third-party APIs (OpenAI, Google, Claude, Mistral, etc)",
+                "name": "Third-party models",
                 "type": "thirdparty",
                 "url": "",
                 "auth_header": "",
@@ -620,7 +629,7 @@ config_definition = {
         },
         "global": True,
         "help": "LLM servers",
-        "dict_key": lambda v: re.sub(r"[^0-9a-zA-Z ]", "", v["name"]).lower().replace(" ", "-") + (("-" + v["url"].split("/")[2].lower()) if "://" in v["url"] else ""),
+        "keyed": True,
         "options": {
             "name": {
                 "type": UserInput.OPTION_TEXT,
@@ -635,7 +644,7 @@ config_definition = {
                 "options": {
                     "ollama": "Ollama",
                     "litellm": "LiteLLM",
-                    "openai-like": "OpenAI compatible API (LM Studio, vLLM, etc)",
+                    "openai-like": "OpenAI compatible API (LM Studio, llama.cpp, vLLM, etc)",
                     "thirdparty": "Third-party models from OpenAI, Anthropic, Mistral, etc",
                     "none": "None",
                 },

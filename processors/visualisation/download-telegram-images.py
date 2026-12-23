@@ -39,7 +39,9 @@ class TelegramImageDownloader(TelegramVideoDownloader):
     config = {
         "image-downloader-telegram.max": {
             'type': UserInput.OPTION_TEXT,
-            'default': "1000",
+            'default': 1000,
+            'coerce_type': int,
+            'min': 0,
             'help': 'Max images',
             'tooltip': "Maxmimum number of Telegram images a user can download.",
         },

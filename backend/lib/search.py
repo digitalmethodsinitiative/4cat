@@ -9,6 +9,7 @@ from pathlib import Path
 from abc import ABC, abstractmethod
 
 from backend.lib.processor import BasicProcessor
+from common.lib.archive_metadata import is_support_file
 from common.lib.author_info import AuthorInfoReplacer
 from common.lib.helpers import strip_tags, remove_nuls, format_import_item
 from common.lib.exceptions import WorkerInterruptedException, ProcessorInterruptedException, MapItemException
@@ -63,11 +64,21 @@ class Search(BasicProcessor, ABC):
 		are marked as finished.
 		"""
 
-		query_parameters = self.dataset.get_parameters()
+		# search workers read all parameters from a single dictionary: the
+		# dataset's stored parameters, with the declared default filled in for
+		# any option that was not stored (prepared in work()). get_items()
+		# receives this same dictionary as its `query` argument, so `query`
+		# and `self.parameters` always agree.
+		query_parameters = self.parameters
 		results_file = self.dataset.get_results_path()
 
-		self.log.info("Querying: %s" % str({k: v for k, v in query_parameters.items() if not self.get_options(
-            config=self.config).get(k, {}).get("sensitive", False)}))
+		# credentials should not end up in the log. including "api_" and "next"
+		options = self.get_options(config=self.config)
+		logged_parameters = {
+			k: v for k, v in query_parameters.items()
+			if k != "next" and not k.startswith("api_") and not options.get(k, {}).get("sensitive", False)
+		}
+		self.log.info(f"Querying: {logged_parameters}")
 
 		# Execute the relevant query (string-based, random, countryflag-based)
 		try:
@@ -110,7 +121,9 @@ class Search(BasicProcessor, ABC):
 		class. This method just provides some scaffolding and processing
 		of results via `after_search()`, if it is defined.
 
-		:param dict query:  Query parameters
+		:param dict query:  Query parameters: the dataset's stored parameters
+		  with declared option defaults filled in for missing keys. This is
+		  the same dictionary as `self.parameters`.
 		:return:  Iterable of matching items, or None if there are no results.
 		"""
 		items = self.get_items(query)
@@ -132,7 +145,10 @@ class Search(BasicProcessor, ABC):
 
 		To be implemented by descending classes!
 
-		:param dict query:  Query parameters
+		:param dict query:  Query parameters: the dataset's stored parameters
+		  with declared option defaults filled in for missing keys. This is
+		  the same dictionary as `self.parameters`; read options from either,
+		  they always agree.
 		:return Generator:  A generator or iterable that returns items
 		  collected according to the provided parameters.
 		"""
@@ -392,7 +408,9 @@ class Search(BasicProcessor, ABC):
 		:param filepath:  Where to store the archive
 		:return int:  Number of items
 		"""
-		num_items = len(os.listdir(items))
+		# skip 4CAT added metadata and log files and only count dataset's actual items
+		# Note: write_archive_and_finish() skips these files already but only when passing num_items; we do it here to return the count
+		num_items = len([file for file in os.listdir(items) if not is_support_file(file)])
 		self.write_archive_and_finish(items, None, zipfile.ZIP_STORED, False)
 		return num_items
 

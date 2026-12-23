@@ -174,7 +174,8 @@ class SearchRedNote(Search):
         note = item["note"]
         image = note["imageList"][0]["urlDefault"]
         # permalinks need this token to work, else you get a 404 not found
-        xsec_bit = f"?xsec_token={note['xsecToken']}"
+        # a post page opened without a token in its URL has none for its post
+        xsec_bit = f"?xsec_token={note['xsecToken']}" if note.get("xsecToken") else ""
         timestamp = note.get("time", None)
 
         if "interactInfo" in note:
