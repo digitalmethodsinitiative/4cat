@@ -6,14 +6,15 @@ import shutil
 import sys
 from collections import Counter
 from pathlib import Path
+from typing import Iterator
 
 import numpy as np
 import psutil
 
 from backend.lib.processor import BasicProcessor
 from common.lib.compatibility import Compatibility
-from common.lib.embeddings import (EMBEDDING_QUEUE, MAX_TO_ANALYSE, amount_option, items_to_read, normalise_in_place,
-                                   read_embedding_matrix)
+from common.lib.embeddings import (COMBINE_SCORES, EMBEDDING_QUEUE, MAX_TO_ANALYSE, amount_option, file_details, is_text,
+                                   items_to_read, normalise_in_place, read_embedding_matrix, save_in_batches)
 from common.lib.exceptions import ProcessorException, ProcessorInterruptedException
 from common.lib.item_mapping import MappedItem, value_or_missing
 from common.lib.user_input import UserInput
@@ -129,7 +130,7 @@ class ClusterEmbeddings(BasicProcessor):
         :param config ConfigManager|None config:  Configuration reader (context-aware)
         :return dict:   Options for this processor
         """
-        return {
+        options = {
             "algorithm": {
                 "type": UserInput.OPTION_CHOICE,
                 "help": "Clustering algorithm",
@@ -211,9 +212,29 @@ class ClusterEmbeddings(BasicProcessor):
                     "cluster_probability": "Cluster membership strength (HDBSCAN only)",
                     "cluster_concentration": "Cluster concentration",
                 },
-                "default": []
+                "default": [],
             },
         }
+
+        if not is_text(parent_dataset):
+            options["save_annotations"]["tooltip"] = ("If a post has several files in different clusters, all their "
+                                                      "clusters are listed, such as '0, 3'.")
+            options["combine_files"] = {
+                "type": UserInput.OPTION_CHOICE,
+                "help": "For posts with several files, save the",
+                "options": {
+                    "lowest": "Lowest strength and concentration",
+                    "average": "Average strength and concentration",
+                    "highest": "Highest strength and concentration",
+                },
+                "default": "lowest",
+                "requires": "save_annotations~=cluster_probability || save_annotations~=cluster_concentration",
+                "tooltip": "An annotation has one value per post. If the lowest strength of a post is high, all of its "
+                           "files fit their cluster well; if the highest is, at least one does. The values of each "
+                           "file are kept too: run 'Export annotations' on the top dataset to see them.",
+            }
+
+        return options
 
     def process(self):
         """
@@ -265,7 +286,7 @@ class ClusterEmbeddings(BasicProcessor):
                          ", ".join(f"{cluster}: {size:,}" for cluster, size in sorted(sizes.items())))
 
         save_annotations = self.parameters.get("save_annotations", [])
-        annotations = []
+        post_files = {}
         post_id_map = None
         unmatched = 0
 
@@ -309,23 +330,12 @@ class ClusterEmbeddings(BasicProcessor):
                 if not post_ids:
                     unmatched += 1
 
-                annotations.extend({
-                    "item_id": str(post_id),
-                    "label": self.annotation_labels[field],
-                    "value": str(record[field]),
-                    "type": "text",
-                } for post_id in post_ids for field in save_annotations if field in record)
+                # a file can belong to several posts, and a post can have several files
+                values = {field: record[field] for field in self.annotation_labels if field in record}
+                for post_id in post_ids:
+                    post_files.setdefault(str(post_id), {})[record.get("filename") or record.get("id")] = values
 
-                # saved in batches as we go: progress shows, and a run that
-                # fails halfway keeps what it saved
-                if len(annotations) >= self.annotation_batch_size:
-                    self.save_annotations(annotations)
-                    annotations = []
-                    self.dataset.update_status(f"Writing clustered embeddings and annotations ({row:,}/"
-                                               f"{point_count:,})")
-
-        if annotations:
-            self.save_annotations(annotations)
+        save_in_batches(self.make_annotations(post_files, save_annotations), self)
         if unmatched:
             self.dataset.log(f"{unmatched:,} files could not be linked to a post in the original dataset, so their "
                              f"clusters were not added as annotations.")
@@ -345,6 +355,41 @@ class ClusterEmbeddings(BasicProcessor):
         if "filename" not in record:
             return [record.get("id")]
         return record.get("post_ids") or None
+
+    def make_annotations(self, post_files: dict, fields: list) -> Iterator[dict]:
+        """
+        Make one annotation per post and field.
+
+        A post can have several files, but an annotation holds one value. All
+        clusters of the files are listed, and their strength and concentration
+        are combined in the way the user chose. The values of each file are
+        added as metadata.
+
+        :param dict post_files:  Per post ID, the values of each of its files
+        :param list fields:  Fields to annotate
+        :return Iterator[dict]:  Annotations
+        """
+        combine = COMBINE_SCORES[self.parameters.get("combine_files", "lowest")]
+        for post_id, files in post_files.items():
+            for field in fields:
+                values = [file[field] for file in files.values() if field in file]
+                if not values:
+                    # k-means gives no strength, and items that fit no cluster
+                    # have no concentration
+                    continue
+
+                if field == "cluster":
+                    value = ", ".join([str(cluster) for cluster in sorted(set(values))])
+                else:
+                    value = str(round(combine(values), 4))
+
+                yield {
+                    "item_id": post_id,
+                    "label": self.annotation_labels[field],
+                    "value": value,
+                    "type": "text",
+                    "metadata": file_details(files),
+                }
 
     def cluster_in_new_process(self, matrix) -> tuple | None:
         """

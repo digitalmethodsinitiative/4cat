@@ -5,13 +5,15 @@ writes annotations back to the top dataset:
 - media files are named after a hash, so annotations have to be routed through
   the archive's `.metadata.json` to land on the posts they came from;
 - labels are fixed in code rather than taken from the user;
-- annotations are flushed in batches rather than held until the end.
+- the scores of a post's files are combined into one, in the way the user chose;
+- annotations are saved in batches.
 """
 import json
 import zipfile
 
 import pytest
 
+from common.lib.exceptions import ProcessorInterruptedException
 from processors.machine_learning.embed_images import EmbedImages
 from processors.machine_learning.embed_videos import EmbedVideos
 from processors.machine_learning.embedding_similarity import EmbeddingSimilarity
@@ -149,7 +151,7 @@ class FakeSimilarity(EmbeddingSimilarity):
         self.dataset = Recorder()
         self.annotation_batch_size = batch_size
         self.batches = []
-        self.annotations = []
+        self.post_scores = {}
         self.save_annotations_enabled = True
         self.parameters = {}
 
@@ -159,11 +161,10 @@ class FakeSimilarity(EmbeddingSimilarity):
 
     def annotate(self, results, query_text):
         """Drive the real write path, with a writer that just collects rows."""
-        self.annotation_label = self.similarity_label(query_text)
         written = []
         for row in results:
             self.write_row(CollectingWriter(written), row)
-        self.flush_annotations(force=True)
+        self.save_post_scores(self.similarity_label(query_text))
         return written
 
 
@@ -194,14 +195,69 @@ def test_similarity_annotates_posts_not_filenames():
     assert not any(i.startswith("hash") for i in item_ids)
 
 
-def test_similarity_flushes_in_batches():
-    """Held to the end, a large dataset hands the database one enormous list."""
+@pytest.mark.parametrize("parameters,expected", [
+    ({}, 0.9),
+    ({"combine_files": "highest"}, 0.9),
+    ({"combine_files": "average"}, 0.5),
+    ({"combine_files": "lowest"}, 0.1),
+])
+def test_scores_of_a_posts_files_are_combined(parameters, expected):
+    processor = FakeSimilarity()
+    processor.parameters = parameters
+    results = [{"id": f"hash{i}", "filename": f"{i}.jpg", "post_ids": ["p1"], "similarity": score}
+               for i, score in enumerate([0.5, 0.9, 0.1])]
+    results.append({"id": "hash9", "filename": "9.jpg", "post_ids": ["p2"], "similarity": 0.3})
+    written = processor.annotate(results, "cats")
+
+    several, single = processor.batches[0]
+    assert (several["item_id"], several["value"]) == ("p1", expected)
+    # what each file scored is kept with the annotation
+    assert several["metadata"] == {"files": {"0.jpg": 0.5, "1.jpg": 0.9, "2.jpg": 0.1}}
+    # with one file there is nothing to combine or explain
+    assert (single["item_id"], single["value"], single["metadata"]) == ("p2", 0.3, {})
+    # the result file still has every file with its own score
+    assert [row["similarity"] for row in written] == [0.5, 0.9, 0.1, 0.3]
+
+
+@pytest.mark.parametrize("dataset_type,offered", [("image-embeddings", True), ("text-embeddings", False)])
+def test_combining_files_is_only_offered_for_media(dataset_type, offered):
+    """A text embedding always belongs to one post."""
+    from processors.machine_learning.cluster_embeddings import ClusterEmbeddings
+
+    class Node:
+        def __init__(self, dataset_type, parent=None):
+            self.type, self.parent = dataset_type, parent
+
+        def get_parent(self):
+            return self.parent
+
+    embeddings = Node(dataset_type)
+    clustered = Node("cluster-embeddings", parent=embeddings)
+    assert ("combine_files" in ClusterEmbeddings.get_options(embeddings)) == offered
+    assert ("combine_files" in EmbeddingSimilarity.get_options(embeddings)) == offered
+    assert ("combine_files" in EmbeddingSimilarity.get_options(clustered)) == offered
+
+
+def test_canceling_stops_saving_scores():
+    processor = FakeSimilarity(batch_size=10)
+    save = processor.save_annotations
+
+    def cancel_after_saving(annotations):
+        processor.interrupted = processor.INTERRUPT_CANCEL
+        return save(annotations)
+
+    processor.save_annotations = cancel_after_saving
+    with pytest.raises(ProcessorInterruptedException):
+        processor.annotate(make_results(25), "cats")
+    assert len(processor.batches) == 1
+
+
+def test_similarity_saves_in_batches():
+    """Saved all at once, a large dataset hands the database one enormous list."""
     processor = FakeSimilarity(batch_size=10)
     processor.annotate(make_results(25), "cats")
 
-    assert len(processor.batches) > 1
-    assert sum(len(b) for b in processor.batches) == 25
-    assert all(len(b) <= 20 for b in processor.batches)
+    assert [len(batch) for batch in processor.batches] == [10, 10, 5]
 
 
 def test_similarity_label_is_fixed_but_names_the_query():

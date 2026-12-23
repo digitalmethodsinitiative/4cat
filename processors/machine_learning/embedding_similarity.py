@@ -10,7 +10,8 @@ import numpy as np
 
 from backend.lib.processor import BasicProcessor
 from common.lib.compatibility import Compatibility
-from common.lib.embeddings import MAX_TO_ANALYSE, amount_option, items_to_read
+from common.lib.embeddings import (COMBINE_SCORES, MAX_TO_ANALYSE, amount_option, file_details, is_text, items_to_read,
+                                   save_in_batches)
 from common.lib.exceptions import LLMServerException, ProcessorInterruptedException, QueryParametersException
 from common.lib.llm.llm_client import LLMServerClient, resolve_model
 from common.lib.user_input import UserInput
@@ -101,7 +102,7 @@ class EmbeddingSimilarity(BasicProcessor):
         :param config ConfigManager|None config:  Configuration reader (context-aware)
         :return dict:   Options for this processor
         """
-        return {
+        options = {
             "query_info": {
                 "type": UserInput.OPTION_INFO,
                 "help": "Your text is embedded with the same model the parent dataset used, since vectors from "
@@ -133,6 +134,24 @@ class EmbeddingSimilarity(BasicProcessor):
                 "tooltip": "Add cosine similarities as annotations to the top dataset.",
             }
         }
+
+        if not is_text(parent_dataset):
+            options["combine_files"] = {
+                "type": UserInput.OPTION_CHOICE,
+                "help": "For posts with several files, save the",
+                "options": {
+                    "highest": "Highest similarity",
+                    "average": "Average similarity",
+                    "lowest": "Lowest similarity",
+                },
+                "default": "highest",
+                "requires": "save_annotations==true",
+                "tooltip": "An annotation has one value per post. Choose the highest similarity to find posts in which "
+                           "any file matches your text, or the average for posts that match as a whole. The similarity "
+                           "of each file is kept too: run 'Export annotations' on the top dataset to see it.",
+            }
+
+        return options
 
     @classmethod
     def validate_query(cls, query, request, config):
@@ -176,8 +195,8 @@ class EmbeddingSimilarity(BasicProcessor):
         if self.source_dataset.type == CLUSTERED_EMBEDDINGS:
             fieldnames.append("cluster")
 
-        self.annotation_label = self.similarity_label(query_text)
-        self.annotations = []
+        # the similarity of each of a post's files, to save as annotations
+        self.post_scores = {}
         self.save_annotations_enabled = self.parameters.get("save_annotations", False)
 
         scored = self.score_items(query_vector, query_norm, query_text, model, post_id_map, max_items, fieldnames)
@@ -186,7 +205,7 @@ class EmbeddingSimilarity(BasicProcessor):
             return
 
         written, skipped = scored
-        self.flush_annotations(force=True)
+        self.save_post_scores(self.similarity_label(query_text))
 
         status = f"Compared {written:,} items to your text"
         if skipped:
@@ -313,6 +332,8 @@ class EmbeddingSimilarity(BasicProcessor):
                 "id": item.get("id"),
                 "post_ids": self.resolve_post_ids(item, post_id_map),
                 "text": item.get("text"),
+                # not a column, but used for the annotations
+                "filename": item.get("filename"),
                 "similarity": float(np.dot(query_vector, vector) / (query_norm * norm)),
                 "compared_to": query_text,
                 "model": item.get("model", model["local_id"]),
@@ -328,7 +349,7 @@ class EmbeddingSimilarity(BasicProcessor):
 
     def write_row(self, writer, row: dict) -> None:
         """
-        Write one row, and buffer its annotation if they were asked for.
+        Write one row, and remember its score if annotations were asked for.
 
         :param writer:  Open `csv.DictWriter`
         :param dict row:  Row to write
@@ -336,18 +357,11 @@ class EmbeddingSimilarity(BasicProcessor):
         writer.writerow({**row, "post_ids": ", ".join([str(post_id) for post_id in row["post_ids"]])})
 
         if self.save_annotations_enabled:
-            # a media file can belong to several posts, and each gets the score
+            # a file can belong to several posts, and a post can have several files
             for post_id in row["post_ids"]:
-                if not post_id:
-                    continue
-                self.annotations.append({
-                    "item_id": post_id,
-                    "label": self.annotation_label,
-                    "value": round(row["similarity"], 4),
-                    "type": "text",
-                })
-
-            self.flush_annotations()
+                if post_id:
+                    files = self.post_scores.setdefault(post_id, {})
+                    files[row.get("filename") or row["id"]] = round(row["similarity"], 4)
 
     def get_embeddings_dataset(self):
         """
@@ -422,18 +436,18 @@ class EmbeddingSimilarity(BasicProcessor):
         shortened = query_text if len(query_text) <= 20 else query_text[:20].rstrip() + "…"
         return f"cosine similarity to '{shortened}'"
 
-    def flush_annotations(self, force: bool = False) -> None:
+    def save_post_scores(self, label: str) -> None:
         """
-        Write buffered annotations to the database.
+        Save one score per post as an annotation, with the score of each of its
+        files as metadata.
 
-        Buffered rather than collected until the end, so that a large dataset
-        does not hold an annotation per item alongside its results.
-
-        :param bool force:  Write whatever is buffered, however little.
+        :param str label:  Annotation label
         """
-        if not self.annotations:
-            return
-
-        if force or len(self.annotations) >= self.annotation_batch_size:
-            self.save_annotations(self.annotations)
-            self.annotations = []
+        combine = COMBINE_SCORES[self.parameters.get("combine_files", "highest")]
+        save_in_batches(({
+            "item_id": post_id,
+            "label": label,
+            "value": round(combine(files.values()), 4),
+            "type": "text",
+            "metadata": file_details(files),
+        } for post_id, files in self.post_scores.items()), self)

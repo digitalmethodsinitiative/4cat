@@ -3,6 +3,10 @@ Helpers for processors that need all vectors of an embeddings dataset at once.
 Mostly to reduce memory errors
 
 """
+from itertools import islice
+from statistics import fmean
+from typing import Iterable
+
 import numpy as np
 
 from common.lib.exceptions import ProcessorInterruptedException
@@ -24,6 +28,9 @@ MAX_TO_ANALYSE = "embeddings.max_to_analyse"
 
 # processor queue
 EMBEDDING_QUEUE = "embeddings"
+
+# Ways to turn the scores of a post's files into one score for the post
+COMBINE_SCORES = {"highest": max, "average": fmean, "lowest": min}
 
 
 def get_max_items(config, setting: str) -> int:
@@ -235,3 +242,52 @@ def normalise_in_place(matrix):
     norms[norms == 0] = 1
     matrix /= norms
     return matrix
+
+
+def is_text(dataset) -> bool:
+    """
+    Check whether embeddings, clustered or not, were made from text. If so,
+    each embedding is one post; a post can have several media files.
+
+    :param dataset:  Dataset or processor with embeddings, or `None`
+    :return bool:  Whether the embeddings were made from text
+    """
+    while getattr(dataset, "type", None) == "cluster-embeddings" and hasattr(dataset, "get_parent"):
+        dataset = dataset.get_parent()
+    return getattr(dataset, "type", None) == "text-embeddings"
+
+
+def file_details(files: dict) -> dict:
+    """
+    Get metadata for an annotation with the value of each of a post's files.
+    With a single file, the annotation itself already has that value.
+
+    :param dict files:  Value or values per filename
+    :return dict:  Metadata for the annotation
+    """
+    return {"files": files} if len(files) > 1 else {}
+
+
+def save_in_batches(annotations: Iterable, processor) -> None:
+    """
+    Save annotations a batch at a time, so that progress shows and the user
+    can still cancel. Used for annotations that can only be saved at the end,
+    because a post's files have to be combined into one value first.
+
+    :param Iterable annotations:  Annotations to save
+    :param processor:  Processor saving them; its `annotation_batch_size` is
+      how many are saved at once
+    """
+    annotations = iter(annotations)
+    saved = 0
+    while True:
+        if processor.interrupted:
+            raise ProcessorInterruptedException("Interrupted while saving annotations")
+
+        batch = list(islice(annotations, processor.annotation_batch_size))
+        if not batch:
+            return
+
+        processor.save_annotations(batch)
+        saved += len(batch)
+        processor.dataset.update_status(f"Saved {saved:,} annotations")

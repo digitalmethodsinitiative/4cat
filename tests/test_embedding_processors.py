@@ -1516,6 +1516,66 @@ def test_clusters_are_annotated_once_per_post(tmp_path):
     assert processor.saved_annotations[0]["label"] == "embedding cluster"
 
 
+def test_a_post_with_several_files_lists_all_its_clusters(tmp_path):
+    items, truth = blobs(per_group=20, groups=2)
+    for index, item in enumerate(items):
+        item.update({"filename": f"{index}.jpg", "post_ids": [f"p{index}"]})
+    # the first group has 20 items, so item 25 is in the other cluster
+    items[0]["post_ids"] = items[25]["post_ids"] = ["two clusters"]
+    items[1]["post_ids"] = items[2]["post_ids"] = ["one cluster"]
+
+    processor = run_clustering(tmp_path, items, n_clusters=2, save_annotations=["cluster", "cluster_concentration"])
+    saved = {(annotation["item_id"], annotation["label"]): annotation["value"]
+             for annotation in processor.saved_annotations}
+    # one value per post and measure
+    assert len(saved) == len(processor.saved_annotations) == 2 * (len(items) - 2)
+    assert saved["two clusters", "embedding cluster"] == "0, 1"
+    assert saved["one cluster", "embedding cluster"] == "0"
+
+    concentrations = {record["cluster"]: record["cluster_concentration"]
+                      for record in read_records(processor.dataset.path)}
+    assert saved["two clusters", "cluster concentration"] == str(min(concentrations.values()))
+
+
+@pytest.mark.parametrize("parameters,strength,concentration", [
+    ({}, "0.0", "0.7"),
+    ({"combine_files": "lowest"}, "0.0", "0.7"),
+    ({"combine_files": "average"}, "0.4", "0.8"),
+    ({"combine_files": "highest"}, "0.8", "0.9"),
+])
+def test_cluster_scores_of_a_posts_files_are_combined(parameters, strength, concentration):
+    from processors.machine_learning.cluster_embeddings import ClusterEmbeddings
+
+    processor = ClusterEmbeddings.__new__(ClusterEmbeddings)
+    processor.parameters = parameters
+    files = {
+        "a.jpg": {"cluster": 3, "cluster_probability": 0.4, "cluster_concentration": 0.9},
+        "b.jpg": {"cluster": 0, "cluster_probability": 0.8, "cluster_concentration": 0.7},
+        # fits no cluster, so it has no concentration
+        "c.jpg": {"cluster": -1, "cluster_probability": 0.0},
+    }
+    annotations = list(processor.make_annotations({"post": files}, list(ClusterEmbeddings.annotation_labels)))
+
+    # the clusters are always listed, whatever happens to the scores
+    assert [annotation["value"] for annotation in annotations] == ["-1, 0, 3", strength, concentration]
+    # shows which score belongs to which cluster
+    assert all(annotation["metadata"] == {"files": files} for annotation in annotations)
+
+
+@pytest.mark.parametrize("ticked,shown", [
+    ("", False),
+    ("cluster", False),
+    ("cluster_probability", True),
+    ("cluster,cluster_concentration", True),
+])
+def test_combining_files_is_only_asked_when_a_score_is_annotated(ticked, shown):
+    from common.lib.user_input import UserInput
+    from processors.machine_learning.cluster_embeddings import ClusterEmbeddings
+
+    requires = ClusterEmbeddings.get_options()["combine_files"]["requires"]
+    assert UserInput.requirements_met(requires, {"save_annotations": [value for value in ticked.split(",") if value]}) == shown
+
+
 def test_concentration_is_the_mean_similarity_to_the_cluster_centre():
     """
     For unit vectors the length of the mean vector equals the mean cosine
@@ -1612,8 +1672,8 @@ def test_each_chosen_measure_becomes_its_own_annotation(tmp_path):
     assert {annotation["label"] for annotation in processor.saved_annotations} == {
         "embedding cluster", "cluster membership strength", "cluster concentration"}
 
-    # 'Filter by value' coerces with float() before comparing, so every value
-    # written here has to survive that
+    # 'Filter by value' needs numbers to compare with; only a post with files
+    # in several clusters gets a list, and there are none here
     for annotation in processor.saved_annotations:
         float(annotation["value"])
 
@@ -2697,7 +2757,7 @@ def test_cluster_annotations_are_saved_in_batches(tmp_path):
     processor.save_annotations = lambda annotations, **kwargs: batches.append(list(annotations))
     processor.process()
 
-    # 25 items: three full batches of 7 while writing, then the remaining 4
+    # 25 items: three full batches of 7, then the remaining 4
     assert [len(batch) for batch in batches] == [7, 7, 7, 4]
     assert sorted(annotation["item_id"] for batch in batches for annotation in batch) == \
         sorted(item["id"] for item in items)
