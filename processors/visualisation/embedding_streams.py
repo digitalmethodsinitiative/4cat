@@ -10,7 +10,7 @@ from common.lib.embeddings import (EMBEDDING_QUEUE, MAX_TO_ANALYSE, amount_optio
                                     normalise_in_place, read_embedding_matrix)
 from common.lib.exceptions import QueryParametersException
 from common.lib.user_input import UserInput
-from processors.machine_learning.embedding_similarity import embed_query
+from processors.machine_learning.embedding_similarity import embed_query, get_size_error
 from processors.visualisation.embedding_map import (CLUSTER_PALETTE, CLUSTERED_EMBEDDINGS, EMBEDDING_TYPES,
                                                     MAX_TICKS, NOISE_COLOUR, OTHER_CLUSTERS_COLOUR, EmbeddingMap)
 
@@ -445,14 +445,13 @@ class EmbeddingStreams(EmbeddingMap):
         self.dataset.update_status("Measuring distances")
         if reference == "text":
             embeddings = self.get_embeddings_dataset(self.source_dataset)
-            vector, _, error = embed_query(self.config, embeddings.parameters.get("model") if embeddings else None,
-                                           str(parameters.get("reference_text", "")).strip(), log=self.log)
+            vector, _, error = embed_query(self.config, embeddings, str(parameters.get("reference_text", "")).strip(),
+                                           log=self.log)
             if error:
                 self.dataset.finish_with_error(error)
                 return
             if len(vector) != matrix.shape[1]:
-                self.dataset.finish_with_error("The text prompt's embedding has a different size from the items', so "
-                                               "they cannot be compared.")
+                self.dataset.finish_with_error(get_size_error(len(vector), matrix.shape[1]))
                 return
             reference_vector = vector
 

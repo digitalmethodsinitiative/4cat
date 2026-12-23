@@ -481,13 +481,18 @@ def test_similarity_runs_on_clustered_embeddings(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------- #
 # similarity results are sorted without holding every row
 
-def run_similarity(tmp_path, texts, **parameters):
-    """Score the given texts against a query; return the rows written."""
+def run_similarity(tmp_path, texts, size=None, error=None, **parameters):
+    """
+    Score the given texts against a query; return the rows written.
+
+    :param size:  The embedding size chosen when the embeddings were made
+    :param error:  The error the processor should finish with
+    """
     import csv as csv_module
 
     class Embeddings:
         type = "text-embeddings"
-        parameters = {"model": "m1"}
+        parameters = {"model": "m1", "dimensions": size}
         num_rows = len(texts)
 
         def get_parent(self):
@@ -536,7 +541,10 @@ def run_similarity(tmp_path, texts, **parameters):
     processor.embed_query_result = None
     processor.process()
 
-    assert processor.dataset.error is None, processor.dataset.error
+    assert processor.dataset.error == error
+    if error:
+        return [], processor
+
     with processor.dataset.path.open(encoding="utf-8") as infile:
         return list(csv_module.DictReader(infile)), processor
 
@@ -593,3 +601,56 @@ def test_similarity_stops_at_the_admin_ceiling(tmp_path, monkeypatch):
     rows, _ = run_similarity(tmp_path, [("a", 0.9), ("b", 0.8), ("c", 0.7)], sort=True)
 
     assert len(rows) == 2
+
+
+# --------------------------------------------------------------------------- #
+# a text is embedded in the same way as the embeddings it is compared to
+
+class ResizableModel:
+    """Makes embeddings of three values, or fewer if asked, as real servers do."""
+
+    def __init__(self):
+        self.sizes = []
+
+    def embed(self, model_id, inputs, dimensions=None, **kwargs):
+        self.sizes.append(dimensions)
+        return [[1.0, 0.0, 0.0][:dimensions] for _ in inputs]
+
+
+@pytest.fixture
+def resizable_model(monkeypatch):
+    from processors.machine_learning import embedding_similarity as module
+
+    model = ResizableModel()
+    monkeypatch.setattr(module.LLMServerClient, "get_client", lambda *args, **kwargs: model)
+    return model
+
+
+def test_text_gets_the_size_of_the_embeddings(tmp_path, resizable_model):
+    # the form's value is text, and the items have two values each
+    rows, _ = run_similarity(tmp_path, [("low", 0.1), ("high", 0.9)], size="2")
+
+    assert [row["text"] for row in rows] == ["high", "low"]
+    assert resizable_model.sizes == [2]
+
+
+def test_no_size_is_sent_for_full_size_embeddings(monkeypatch, resizable_model):
+    """Some models refuse any request with a size, even their own full size."""
+    from types import SimpleNamespace
+    from processors.machine_learning import embedding_similarity as module
+
+    monkeypatch.setattr(module, "resolve_model", lambda *args, **kwargs: ({"local_id": "m"}, {}, None))
+    for parameters in ({"model": "m1", "dimensions": ""}, {"model": "m1"}):
+        vector, _, error = module.embed_query(None, SimpleNamespace(parameters=parameters), "cats")
+        assert error is None and len(vector) == 3
+
+    assert resizable_model.sizes == [None, None]
+
+
+def test_embeddings_of_another_size_are_explained(tmp_path, resizable_model):
+    """For example if a model was replaced on the server under the same name."""
+    from processors.machine_learning.embedding_similarity import get_size_error
+
+    message = get_size_error(3, 2)
+    assert "has 3 values" in message and "have 2," in message
+    run_similarity(tmp_path, [("a", 0.1), ("b", 0.9)], size="", error=message)

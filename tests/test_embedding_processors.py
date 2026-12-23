@@ -2372,7 +2372,7 @@ def stream_items(per_cluster=6, clusters=(0, 1), drift=0.0):
     return items, top
 
 
-def run_streams(tmp_path, items, top, source_type="cluster-embeddings", **parameters):
+def run_streams(tmp_path, items, top, source_type="cluster-embeddings", source_parameters=None, **parameters):
     """Run the streams plot; return the processor and its payload (or None on error)."""
     from processors.visualisation.embedding_streams import EmbeddingStreams
 
@@ -2383,7 +2383,7 @@ def run_streams(tmp_path, items, top, source_type="cluster-embeddings", **parame
     processor = EmbeddingStreams.__new__(EmbeddingStreams)
     processor.dataset = Output(tmp_path, name="streams")
     processor.dataset.path, processor.dataset.warning = tmp_path / "streams.html", None
-    processor.source_dataset = TopSource(items, top=Source(top))
+    processor.source_dataset = TopSource(items, parameters=source_parameters, top=Source(top))
     processor.source_dataset.type = source_type
     processor.interrupted, processor.config, processor.log = False, None, None
     processor.parameters = {"max_text_length": 100, "time_column": "timestamp", "time_window": "day",
@@ -2464,6 +2464,32 @@ def test_distance_to_a_text_prompt(tmp_path, monkeypatch):
     # cluster 0 points the same way as the prompt; cluster 1 is orthogonal
     assert distances == [0.0, 1.0]
     assert "text prompt 'cats'" in payload["reference"]
+
+
+@pytest.mark.parametrize("model_size,error", [
+    (8, None),
+    # a server that does not give the size that was asked for
+    (3, "Your text's embedding has 3 values and the items' have 4,"),
+])
+def test_text_prompt_gets_the_size_of_the_embeddings(tmp_path, monkeypatch, model_size, error):
+    from processors.machine_learning import embedding_similarity as module
+
+    class Client:
+        def embed(self, model_id, inputs, dimensions=None, **kwargs):
+            return [([1.0] + [0.0] * (model_size - 1))[:dimensions]]
+
+    monkeypatch.setattr(module, "resolve_model", lambda *args, **kwargs: ({"local_id": "m"}, {}, None))
+    monkeypatch.setattr(module.LLMServerClient, "get_client", lambda *args, **kwargs: Client())
+    items, top = stream_items()
+    processor, payload = run_streams(tmp_path, items, top, source_type="text-embeddings",
+                                     source_parameters={"model": "m1", "dimensions": "4"},
+                                     reference="text", reference_text="cats")
+
+    if error:
+        assert processor.dataset.error.startswith(error)
+    else:
+        assert processor.dataset.error is None, processor.dataset.error
+        assert sorted({round(point[1], 4) for point in payload["points"]}) == [0.0, 1.0]
 
 
 def test_distance_to_an_item_found_by_its_post_id(tmp_path):

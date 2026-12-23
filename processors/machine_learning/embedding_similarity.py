@@ -26,21 +26,28 @@ __email__ = "4cat@oilab.eu"
 CLUSTERED_EMBEDDINGS = "cluster-embeddings"
 
 
-def embed_query(config, model_id: str, text: str, log=None) -> tuple:
+def embed_query(config, embeddings, text: str, log=None) -> tuple:
     """
-    Embed a text with the model a set of embeddings was made with.
+    Embed a text in the same way as a set of embeddings.
 
     The text has to be embedded by the same model that produced the vectors
     it is compared with: vectors from different models live in different
-    spaces, so comparing them yields a number that means nothing.
+    spaces, so comparing them yields a number that means nothing. It also
+    needs the embedding size that was chosen for them, since vectors of
+    different lengths cannot be compared at all.
 
     :param config:  4CAT config reader
-    :param str model_id:  ID of the model the embeddings were made with
+    :param DataSet|None embeddings:  Dataset the embeddings were made in
     :param str text:  Text to embed
     :param log:  Logger, passed on to the LLM client
     :return tuple:  `(vector, model entry, None)` on success, or
       `(None, None, error message)`
     """
+    parameters = embeddings.parameters if embeddings else {}
+    model_id = parameters.get("model")
+    # empty if the embeddings have the model's own, full size
+    size = parameters.get("dimensions")
+
     model, server, error = resolve_model(config, model_id, task="embed")
     if error:
         return None, None, (f"The embedding model used for the parent dataset ('{model_id}') is not available to you, "
@@ -48,7 +55,8 @@ def embed_query(config, model_id: str, text: str, log=None) -> tuple:
 
     try:
         client = LLMServerClient.get_client(config, server, log)
-        vector = np.asarray(client.embed(model["local_id"], [text])[0], dtype=np.float64)
+        vectors = client.embed(model["local_id"], [text], dimensions=int(size) if size else None)
+        vector = np.asarray(vectors[0], dtype=np.float64)
     except (LLMServerException, ValueError, IndexError) as e:
         return None, None, f"Could not embed your text: {e}"
 
@@ -56,6 +64,18 @@ def embed_query(config, model_id: str, text: str, log=None) -> tuple:
         return None, None, "Your text produced an empty embedding; try a longer or different text."
 
     return vector, model, None
+
+
+def get_size_error(text_size: int, item_size: int) -> str:
+    """
+    Explain that a text cannot be compared to embeddings of another size.
+
+    :param int text_size:  Length of the text's embedding
+    :param int item_size:  Length of the items' embeddings
+    :return str:  Error message
+    """
+    return (f"Your text's embedding has {text_size:,} values and the items' have {item_size:,}, so they cannot be "
+            f"compared. The model may have changed since the embeddings were made; if so, make them again.")
 
 
 class EmbeddingSimilarity(BasicProcessor):
@@ -174,14 +194,11 @@ class EmbeddingSimilarity(BasicProcessor):
         """
         query_text = self.parameters.get("query_text", "").strip()
 
-        # The query has to be embedded by the same model that produced the
-        # parent's vectors - vectors from different models live in different
-        # spaces, so comparing them yields a number that means nothing.
         embeddings = self.get_embeddings_dataset()
         model_id = embeddings.parameters.get("model") if embeddings else None
 
         self.dataset.update_status(f"Embedding your text with {model_id}")
-        query_vector, model, error = embed_query(self.config, model_id, query_text, log=self.log)
+        query_vector, model, error = embed_query(self.config, embeddings, query_text, log=self.log)
         if error:
             self.dataset.finish_with_error(error)
             return
@@ -198,10 +215,15 @@ class EmbeddingSimilarity(BasicProcessor):
         # the similarity of each of a post's files, to save as annotations
         self.post_scores = {}
         self.save_annotations_enabled = self.parameters.get("save_annotations", False)
+        # size of items that could not be compared because it differs from the text's
+        self.different_size = None
 
         scored = self.score_items(query_vector, query_norm, query_text, model, post_id_map, max_items, fieldnames)
         if not scored:
-            self.dataset.finish_with_error("No comparable embeddings were found in the parent dataset.")
+            error = "No comparable embeddings were found in the parent dataset."
+            if self.different_size:
+                error = get_size_error(len(query_vector), self.different_size)
+            self.dataset.finish_with_error(error)
             return
 
         written, skipped = scored
@@ -318,6 +340,8 @@ class EmbeddingSimilarity(BasicProcessor):
             if not vector or len(vector) != len(query_vector):
                 # a vector of a different width cannot be compared; scoring it
                 # anyway would silently produce a meaningless number
+                if vector:
+                    self.different_size = len(vector)
                 skipped += 1
                 continue
 
