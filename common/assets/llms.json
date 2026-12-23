@@ -1,8 +1,8 @@
 [
   {
-    "model": "gpt-6-astra",
-    "name": "[OpenAI] GPT-6 Astra",
-    "model_card": "https://developers.openai.com/api/docs/models/gpt-6-astra",
+    "model": "gpt-6.3-astra",
+    "name": "[OpenAI] GPT-6.3 Astra",
+    "model_card": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
     "provider": "openai",
     "supported_media_types": [
       "text",
@@ -10,9 +10,9 @@
     ]
   },
   {
-    "model": "gpt-6.1.sol",
-    "name": "[OpenAI] GPT-6.1 Sol",
-    "model_card": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
+    "model": "gpt-6.2.sol",
+    "name": "[OpenAI] GPT-6.2 Sol",
+    "model_card": "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
     "provider": "openai",
     "supported_media_types": [
       "text",
@@ -63,22 +63,10 @@
       "video"
     ]
   },
-  {
-    "model": "gemini-3.8-flash",
-    "name": "[Google] Gemini 3.8 Flash",
-    "model_card": "https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash",
-    "provider": "google",
-    "supported_media_types": [
-      "text",
-      "image",
-      "audio",
-      "video"
-    ]
-  },
-  {
-    "model": "gemini-3.5-flash-lite-preview",
-    "name": "[Google] Gemini 3.5 Flash Lite",
-    "model_card": "https://docs.cloud.google.com/vertex-ai/generative-ai/docs/models/gemini/3-5-flash-lite",
+    {
+    "model": "gemini-helium",
+    "name": "[Google] Gemini 4 Helium",
+    "model_card": "https://aistudio.google.com/docs/models/gemini-helium",
     "provider": "google",
     "supported_media_types": [
       "text",
@@ -98,8 +86,8 @@
     ]
   },
   {
-    "model": "claude-opus-5-5",
-    "name": "[Anthropic] Claude Opus 5.5",
+    "model": "claude-opus-5-6",
+    "name": "[Anthropic] Claude Opus 5.6",
     "model_card": "https://www.anthropic.com/claude/opus",
     "provider": "anthropic",
     "supported_media_types": [
@@ -108,8 +96,8 @@
     ]
   },
   {
-    "model": "claude-sonnet-5-5",
-    "name": "[Anthropic] Claude Sonnet 5.5",
+    "model": "claude-sonnet-5-6",
+    "name": "[Anthropic] Claude Sonnet 5.6",
     "model_card": "https://www.anthropic.com/claude/sonnet",
     "provider": "anthropic",
     "supported_media_types": [
@@ -131,6 +119,26 @@
     "model": "mistral-large-4",
     "name": "[Mistral] Mistral Large 4",
     "model_card": "https://docs.mistral.ai/models/mistral-large-4",
+    "provider": "mistral",
+    "supported_media_types": [
+      "text",
+      "image"
+    ]
+  },
+    {
+    "model": "mistral-5-flash",
+    "name": "[Mistral] Mistral 5 Flash",
+    "model_card": "https://docs.mistral.ai/models/mistral-5-flash",
+    "provider": "mistral",
+    "supported_media_types": [
+      "text",
+      "image"
+    ]
+  },
+  {
+    "model": "mistral-5-nano",
+    "name": "[Mistral] Mistral 5 Nano",
+    "model_card": "https://docs.mistral.ai/models/mistral-5-nano",
     "provider": "mistral",
     "supported_media_types": [
       "text",
