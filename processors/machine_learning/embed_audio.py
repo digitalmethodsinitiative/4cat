@@ -29,7 +29,6 @@ class EmbedAudio(EmbedMedia):
     media_label_plural = "audio files"
     model_requirement_note = "not only text or images"
     working_filename = "prepared.wav"
-    annotation_label = "audio embedding"
 
     compatibility = Compatibility(
         media_types={"audio"},

@@ -30,7 +30,6 @@ class EmbedVideos(EmbedMedia):
     media_label_plural = "videos"
     model_requirement_note = "not only text or images"
     working_filename = "compressed.mp4"
-    annotation_label = "video embedding"
 
     compatibility = Compatibility(
         media_types={"video"},

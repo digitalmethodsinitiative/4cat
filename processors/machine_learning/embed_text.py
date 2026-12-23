@@ -36,10 +36,6 @@ class GenerateTextEmbeddings(BasicProcessor):
 
     compatibility = Compatibility(extensions={"csv", "ndjson"})
 
-    annotation_label = "text embedding"
-
-    annotation_batch_size = 100
-
     references = [
         "[Ollama embedding models](https://ollama.com/blog/embedding-models)",
     ]
@@ -137,17 +133,7 @@ class GenerateTextEmbeddings(BasicProcessor):
                 "default": "",
                 "tooltip": "Increases efficiency but only works well for models trained with Matryoshka representation "
                        "learning, which keep most of their accuracy when truncated.",
-            },
-            "save_annotations": {
-                "type": UserInput.OPTION_ANNOTATION,
-                # must match the label the annotations are written under, below:
-                # the form renders this as "Add <label> as annotations", so a
-                # different string here promises a column that never appears
-                "label": cls.annotation_label,
-                "tooltip": "Add embeddings as annotations to the parent dataset.",
-                "default": False,
-                "hide_in_explorer": True
-            },
+            }
         }
 
         if parent_dataset and parent_dataset.get_columns():
@@ -209,9 +195,6 @@ class GenerateTextEmbeddings(BasicProcessor):
         self.dataset.update_status(f"Connecting to LLM server '{server['_id']}' with model '{model['local_id']}'")
         self.dataset.log(f"Embedding with model '{model['local_id']}' on server '{server['_id']}'")
 
-        self.save_annotations_enabled = self.parameters.get("save_annotations", False)
-        self.annotations = []
-
         self.rows = 0  # one per item with text, also for those that could not be embedded
         self.embedded = 0
         self.refused = 0
@@ -259,11 +242,8 @@ class GenerateTextEmbeddings(BasicProcessor):
                 self.embed_batch(client, model, batch, outfile)
 
         except LLMServerException as e:
-            # the vectors already written are still good, and so are their
-            # annotations; losing them would mean redoing the whole run
+            # the vectors already written are still good. losing them would mean redoing the whole run
             stopped = str(e)
-
-        self.flush_annotations(force=True)
 
         if not self.embedded:
             self.dataset.finish_with_error(
@@ -292,26 +272,6 @@ class GenerateTextEmbeddings(BasicProcessor):
 
         self.dataset.update_status(status, is_final=True)
         self.dataset.finish(self.rows)
-
-    def flush_annotations(self, force: bool = False) -> None:
-        """
-        Write buffered annotations to the database.
-
-        Buffered rather than collected until the end: a large dataset would
-        otherwise hold every vector in memory a second time over, and lose the
-        pending annotations entirely if the run is interrupted.
-
-        Hidden in the Explorer - a vector is data for computation, not something
-        a reader can make sense of next to a post.
-
-        :param bool force:  Write whatever is buffered, however little.
-        """
-        if not self.annotations:
-            return
-
-        if force or len(self.annotations) >= self.annotation_batch_size:
-            self.save_annotations(self.annotations, hide_in_explorer=True)
-            self.annotations = []
 
     def embed_items(self, client, model, batch):
         """
@@ -421,20 +381,9 @@ class GenerateTextEmbeddings(BasicProcessor):
                 continue
 
             self.embedded += 1
-            if self.save_annotations_enabled:
-                # a text item is already one post, so its own id is what the
-                # annotation attaches to - unlike media, where the file is named
-                # after a hash and has to be looked up in .metadata.json
-                self.annotations.append({
-                    "item_id": item_id,
-                    "label": self.annotation_label,
-                    "value": " ".join([str(value) for value in vector]),
-                    "type": "text",
-                })
 
         # written and flushed per batch so an interrupted run keeps its results
         outfile.flush()
-        self.flush_annotations()
 
     @staticmethod
     def map_item(item):

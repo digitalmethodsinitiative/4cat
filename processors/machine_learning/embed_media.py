@@ -39,9 +39,6 @@ class EmbedMedia(BasicProcessor):
     model_requirement_note = "not only text"
     working_filename = "compressed"
 
-    annotation_label = "media_embedding"
-    annotation_batch_size = 100
-
     # If the server has a problem, try this many times per file 
     max_tries = 3
     # and stop after this many files fail in a row.
@@ -147,14 +144,6 @@ class EmbedMedia(BasicProcessor):
             "default": "",
             "tooltip": "Increases efficiency but only works well for models trained with Matryoshka representation "
                        "learning, which keep most of their accuracy when truncated.",
-        }
-
-        options["save_annotations"] = {
-            "type": UserInput.OPTION_ANNOTATION,
-            "label": cls.annotation_label,
-            "tooltip": "Add embeddings scores as annotations to the parent dataset.",
-            "default": False,
-            "hide_in_explorer": True
         }
 
         return options
@@ -384,11 +373,8 @@ class EmbedMedia(BasicProcessor):
         staging_area = self.dataset.get_staging_area()
         output_path = staging_area.joinpath(self.working_filename)
 
-        save_annotations = self.parameters.get("save_annotations", False)
-        # always, not only for annotations: the posts behind each file are what
-        # later steps (clustering annotations, plotting by a post's date) need
+        # the posts behind each file are what later steps (clustering annotations, plotting by a post's date) need
         media_metadata = self.load_media_metadata()
-        annotations = []
 
         rows = 0  # one per file, also for those that could not be embedded
         embedded = 0
@@ -493,25 +479,8 @@ class EmbedMedia(BasicProcessor):
                 rows += 1
 
                 if vector:
-                    if save_annotations:
-                        # one vector can belong to several posts, and each gets its
-                        # own annotation
-                        for post_id in post_ids:
-                            annotations.append({
-                                "item_id": post_id,
-                                "label": self.annotation_label,
-                                "value": " ".join([str(value) for value in vector]),
-                                "type": "text",
-                            })
-
                     embedded += 1
                     total_sent += sent_size
-
-                if embedded % self.annotation_batch_size == 0:
-                    outfile.flush()
-                    if annotations:
-                        self.save_annotations(annotations, hide_in_explorer=True)
-                        annotations = []
 
                 if refused_in_a_row >= MAX_REFUSED:
                     stopped = (f"{refused_in_a_row:,} {self.media_label_plural} in a row were refused, so there may "
@@ -525,16 +494,10 @@ class EmbedMedia(BasicProcessor):
 
                 self.dataset.update_progress(processed / max_processed)
 
-        if annotations:
-            self.save_annotations(annotations, hide_in_explorer=True)
-
         if not embedded:
             self.dataset.finish_with_error(
                 stopped or f"No {self.media_label_plural} could be embedded. {last_error}".strip())
             return
-
-        if save_annotations and not media_metadata:
-            self.dataset.log("No annotations were written: the archive has no .metadata.json linking files to posts.")
 
         status = f"Embedded {embedded:,} {self.media_label_plural} ({total_sent / 1024 / 1024:.1f} MB sent in total)"
         if skipped:
