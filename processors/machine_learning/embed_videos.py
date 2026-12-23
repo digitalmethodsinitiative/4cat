@@ -92,14 +92,13 @@ class EmbedVideos(EmbedMedia):
                 "min": 5,
                 "max": 80,
                 "coerce_type": int,
-                "tooltip": "Taken from the start of the clip, or from the frame position on Ollama. Models refuse "
-                           "more than about 80 seconds of audio in one request, whatever the context setting.",
+                "tooltip": "Taken from the start of the clip, or from the frame position on Ollama. Max: 80.",
                 "requires": "include_audio==true || container_audio==true",
             },
             "compression_info": {
                 "type": UserInput.OPTION_INFO,
-                "help": "Compression speeds up requests. Reducing the frame rate helps the most, and most models only "
-                        "embed based on a few video frames anyway. Long or large videos can also exceed the model's "
+                "help": "Compression speeds up requests. Reducing the frame rate helps the most and most models only "
+                        "embed based on a few video frames. Long or large videos can also exceed the model's "
                         "context window and be rejected.",
                 "requires": "model!^=ollama",
             },
@@ -110,7 +109,7 @@ class EmbedVideos(EmbedMedia):
                 "min": 1,
                 "max": 600,
                 "coerce_type": int,
-                "tooltip": "Longer videos are cut off at this point.",
+                "tooltip": "Longer videos are cut off at this point. Max: 600s.",
                 "requires": "model!^=ollama",
             },
             "fps": {
@@ -120,7 +119,7 @@ class EmbedVideos(EmbedMedia):
                 "min": 0.1,
                 "max": 30,
                 "coerce_type": float,
-                "tooltip": "Match this to how many frames the model samples. Higher values mostly add bytes.",
+                "tooltip": "Match this to how many frames the model samples. Higher values mostly add bytes. Max: 30.",
                 "requires": "model!^=ollama",
             },
             "max_size": {
@@ -131,7 +130,7 @@ class EmbedVideos(EmbedMedia):
                 "max": 1920,
                 "coerce_type": int,
                 "tooltip": "Videos, or the single frame on Ollama, are scaled down to this, keeping their aspect "
-                           "ratio.",
+                           "ratio. Max: 1920.",
             },
             "crf": {
                 "type": UserInput.OPTION_TEXT,
