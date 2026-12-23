@@ -1,5 +1,6 @@
 """
-Tests for how the embedding processors write annotations back to the top dataset:
+Tests for how embeddings are linked to posts, and how the similarity processor
+writes annotations back to the top dataset:
 
 - media files are named after a hash, so annotations have to be routed through
   the archive's `.metadata.json` to land on the posts they came from;
@@ -12,7 +13,6 @@ import zipfile
 import pytest
 
 from processors.machine_learning.embed_images import EmbedImages
-from processors.machine_learning.embed_text import GenerateTextEmbeddings
 from processors.machine_learning.embed_videos import EmbedVideos
 from processors.machine_learning.embedding_similarity import EmbeddingSimilarity
 
@@ -227,95 +227,6 @@ def test_similarity_skips_empty_post_ids():
         [{"id": "x", "post_ids": [None, "", "p1"], "similarity": 0.5}], "cats")
 
     assert [a["item_id"] for a in processor.batches[0]] == ["p1"]
-
-
-@pytest.mark.parametrize("processor", (EmbedVideos, EmbedImages))
-def test_media_processors_declare_a_batch_size(processor):
-    assert isinstance(processor.annotation_batch_size, int)
-    assert processor.annotation_batch_size > 0
-
-
-# --------------------------------------------------------------------------- #
-# text embeddings: the item is already a post, so no metadata lookup is needed
-
-class FakeText(GenerateTextEmbeddings):
-    """Captures annotations instead of writing them to the database."""
-
-    def __init__(self, batch_size=10):
-        self.dataset = Recorder()
-        self.annotation_batch_size = batch_size
-        self.annotations = []
-        self.save_annotations_enabled = True
-        self.batches = []
-
-    def save_annotations(self, annotations, **kwargs):
-        self.batches.append((list(annotations), kwargs))
-        return len(annotations)
-
-
-def test_text_annotations_flush_when_the_buffer_fills():
-    processor = FakeText(batch_size=10)
-
-    for i in range(9):
-        processor.annotations.append({"item_id": f"p{i}"})
-        processor.flush_annotations()
-    assert processor.batches == [], "flushed before the buffer was full"
-
-    processor.annotations.append({"item_id": "p9"})
-    processor.flush_annotations()
-    assert len(processor.batches) == 1 and len(processor.batches[0][0]) == 10
-    assert processor.annotations == [], "buffer not cleared after flushing"
-
-
-def test_text_annotations_are_hidden_in_the_explorer():
-    """A vector is data for computation, not something a reader can parse."""
-    processor = FakeText(batch_size=1)
-    processor.annotations.append({"item_id": "p1"})
-    processor.flush_annotations()
-
-    assert processor.batches[0][1].get("hide_in_explorer") is True
-
-
-def test_text_annotations_force_writes_a_partial_buffer():
-    """The last batch is rarely full; without force it would be dropped."""
-    processor = FakeText(batch_size=100)
-    processor.annotations.extend([{"item_id": "p1"}, {"item_id": "p2"}])
-
-    processor.flush_annotations()
-    assert processor.batches == []
-
-    processor.flush_annotations(force=True)
-    assert len(processor.batches[0][0]) == 2
-
-
-def test_text_flush_on_an_empty_buffer_writes_nothing():
-    processor = FakeText()
-    processor.flush_annotations(force=True)
-    assert processor.batches == []
-
-
-# --------------------------------------------------------------------------- #
-# the three processors form one family
-
-ALL_EMBEDDERS = (GenerateTextEmbeddings, EmbedVideos, EmbedImages)
-
-
-@pytest.mark.parametrize("processor", ALL_EMBEDDERS)
-def test_option_label_matches_what_is_written(processor):
-    """
-    The form renders the option label as "Add <label> as annotations", so a
-    label that differs from the written one promises a column that never
-    appears.
-    """
-    option = processor.get_options(config=None)["save_annotations"]
-    assert option["label"] == processor.annotation_label
-    assert option["hide_in_explorer"] is True
-    assert option["default"] is False
-
-
-def test_every_embedder_has_a_distinct_label():
-    labels = [p.annotation_label for p in ALL_EMBEDDERS]
-    assert len(set(labels)) == len(labels), labels
 
 
 # --------------------------------------------------------------------------- #

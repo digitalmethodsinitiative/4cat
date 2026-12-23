@@ -65,9 +65,9 @@ def test_subclasses_are_concrete_and_typed(processor):
 def test_shared_options_wrap_the_media_specific_ones(processor):
     keys = list(processor.get_options(config=None).keys())
     assert keys[:3] == ["model_info", "model", "instruction"]
-    assert keys[-3:] == ["amount", "dimensions", "save_annotations"]
+    assert keys[-2:] == ["amount", "dimensions"]
     # everything between the two is contributed by the subclass
-    assert set(keys[3:-3]) == set(processor.get_media_options().keys())
+    assert set(keys[3:-2]) == set(processor.get_media_options().keys())
 
 
 @pytest.mark.parametrize("processor", SUBCLASSES)
@@ -107,22 +107,6 @@ def test_images_skip_vector_files(tmp_path):
 def test_videos_skip_nothing_by_name(tmp_path):
     processor = EmbedVideos.__new__(EmbedVideos)
     assert processor.skip_reason(tmp_path / "clip.mp4") is None
-
-
-@pytest.mark.parametrize("processor", SUBCLASSES)
-def test_annotation_label_is_fixed_per_media_type(processor):
-    """
-    Not user-editable: a vector only means something next to the model that
-    produced it, so a free-form label invites mismatched columns.
-    """
-    option = processor.get_options(config=None)["save_annotations"]
-    assert option["type"] == "annotation"
-    assert option["label"] == processor.annotation_label
-    assert processor.media_label.split()[0].lower() in processor.annotation_label.lower()
-
-
-def test_annotation_labels_do_not_collide():
-    assert EmbedVideos.annotation_label != EmbedImages.annotation_label
 
 
 def test_working_filenames_do_not_collide():
@@ -2080,9 +2064,7 @@ def run_text_embedder(tmp_path, monkeypatch, texts, batch_size=50, **parameters)
     processor.dataset, processor.source_dataset = Output(tmp_path, name="embeddings"), Posts()
     processor.config, processor.log, processor.interrupted = None, None, False
     processor.parameters = {"model": "m", "columns": ["body"], "amount": 0, "batch_size": batch_size,
-                            "save_annotations": True, **parameters}
-    processor.annotated = []
-    processor.save_annotations = lambda annotations, **kwargs: processor.annotated.extend(annotations)
+                            **parameters}
     processor.client = client
     processor.process()
     return processor
@@ -2100,7 +2082,6 @@ def test_one_refused_text_does_not_cost_the_others(tmp_path, monkeypatch):
     assert processor.dataset.num_rows == 120
     assert "embeddings for 119 items. 1 item(s) could not be embedded; see the dataset log" in processor.dataset.warning
     assert any("item 70: text is too long" in line for line in processor.dataset.logs)
-    assert 70 not in [annotation["item_id"] for annotation in processor.annotated]
     # only the batch with the refused text is sent again, one by one
     assert processor.client.requests == 3 + 50
 
@@ -2135,7 +2116,6 @@ def test_the_beginning_of_long_texts_can_be_embedded(tmp_path, monkeypatch):
     assert "embeddings for 42 items. 2 item(s) were too long" in processor.dataset.warning
     assert "could not be embedded" not in processor.dataset.warning
     assert any("Item 20: The text is too long" in line for line in processor.dataset.logs)
-    assert len(processor.annotated) == 42
 
 
 def test_a_server_that_cannot_cut_texts_still_leaves_them_out(tmp_path, monkeypatch):
@@ -2722,34 +2702,27 @@ def test_frame_options_are_offered_only_for_ollama():
     from processors.machine_learning.embed_videos import EmbedVideos
 
     options = EmbedVideos.get_options(config=None)
-    for key in ("ollama_info", "frame_position", "include_audio"):
+    for key in ("ollama_info", "frame_position"):
         assert options[key]["requires"] == "model^=ollama", key
 
     # the container settings are meaningless when only one frame is sent
     for key in ("max_duration", "fps", "crf"):
         assert options[key]["requires"] == "model!^=ollama", key
 
-    # the container path has its own soundtrack toggle, so each one can carry
-    # the default that suits its server
-    assert options["container_audio"]["requires"] == "model!^=ollama"
-
-    # and the audio length matters whenever either toggle is on
-    assert options["audio_seconds"]["requires"] == "include_audio==true || container_audio==true"
+    # audio can be sent to any server, so its toggle is always offered
+    assert "requires" not in options["include_audio"]
+    assert options["audio_seconds"]["requires"] == "include_audio==true"
 
 
-@pytest.mark.parametrize("parameters,wanted", [
-    # on Ollama a single frame is little to go on, so audio is on by default
-    ({"model": "ollama://h/embeddinggemma-2"}, True),
-    ({"model": "ollama://h/embeddinggemma-2", "include_audio": False}, False),
-    # a server taking the whole clip often runs a video-only model, so opt-in
-    ({"model": "openai-like://h/Qwen3-VL-Embedding"}, False),
-    ({"model": "openai-like://h/Qwen3-VL-Embedding", "container_audio": True}, True),
-    # the toggles are per path and must not leak into each other
-    ({"model": "openai-like://h/m", "include_audio": True}, False),
-    ({"model": "ollama://h/m", "include_audio": False, "container_audio": True}, False),
-])
-def test_accepts_audio_defaults_differ_per_server(parameters, wanted):
-    assert video_processor(**parameters).accepts_audio() is wanted
+@pytest.mark.parametrize("model", ["ollama://h/embeddinggemma-2", "openai-like://h/Qwen3-VL-Embedding"])
+def test_audio_is_only_sent_when_chosen(model):
+    """Not every model accepts audio, so it is off by default on every server."""
+    from processors.machine_learning.embed_videos import EmbedVideos
+
+    assert EmbedVideos.get_options(config=None)["include_audio"]["default"] is False
+    assert video_processor(model=model).accepts_audio() is False
+    assert video_processor(model=model, include_audio=False).accepts_audio() is False
+    assert video_processor(model=model, include_audio=True).accepts_audio() is True
 
 
 def write_wav(path, frames):
@@ -2805,7 +2778,7 @@ def test_container_path_sends_the_soundtrack_as_its_own_part(tmp_path):
     source = tmp_path / "clip.mp4"
     source.write_bytes(b"source video")
 
-    processor = container_processor(tmp_path, container_audio=True, audio_seconds=12)
+    processor = container_processor(tmp_path, include_audio=True, audio_seconds=12)
     payload, original_size, sent_size = processor.prepare_container(source, tmp_path / "compressed.mp4")
 
     assert [part["type"] for part in payload] == ["video", "audio"]
@@ -2825,7 +2798,7 @@ def test_empty_audio_is_not_sent_with_a_video(tmp_path):
     source = tmp_path / "clip.mp4"
     source.write_bytes(b"source video")
 
-    processor = container_processor(tmp_path, sound_frames=0, container_audio=True)
+    processor = container_processor(tmp_path, sound_frames=0, include_audio=True)
     payload, _, _ = processor.prepare_container(source, tmp_path / "compressed.mp4")
     assert [part["type"] for part in payload] == ["video"]
 
