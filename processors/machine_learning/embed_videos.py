@@ -72,18 +72,9 @@ class EmbedVideos(EmbedMedia):
             "include_audio": {
                 "type": UserInput.OPTION_TOGGLE,
                 "help": "Include audio",
-                "default": True,
-                "tooltip": "Embed the audio along with the frame. Videos with no audio track are "
-                           "embedded from the frame alone.",
-                "requires": "model^=ollama",
-            },
-            "container_audio": {
-                "type": UserInput.OPTION_TOGGLE,
-                "help": "Include audio",
                 "default": False,
-                "tooltip": "Send the audio as a second part of the same request, which the model fuses into one "
-                           "vector together with the clip. Only enable this for a model that accepts audio.",
-                "requires": "model!^=ollama",
+                "tooltip": "Embed the audio together with the video, or with the single frame on Ollama. Only "
+                           "enable this for a model that accepts audio.",
             },
             "audio_seconds": {
                 "type": UserInput.OPTION_TEXT,
@@ -93,7 +84,7 @@ class EmbedVideos(EmbedMedia):
                 "max": 80,
                 "coerce_type": int,
                 "tooltip": "Taken from the start of the clip, or from the frame position on Ollama. Max: 80.",
-                "requires": "include_audio==true || container_audio==true",
+                "requires": "include_audio==true",
             },
             "compression_info": {
                 "type": UserInput.OPTION_INFO,
@@ -171,10 +162,7 @@ class EmbedVideos(EmbedMedia):
 
         :return bool:  True when the audio track should be embedded too
         """
-        if self.single_frame_mode():
-            return bool(self.parameters.get("include_audio", True))
-
-        return bool(self.parameters.get("container_audio", False))
+        return bool(self.parameters.get("include_audio", False))
 
     def prepare_media(self, media_path, output_path) -> tuple:
         """
