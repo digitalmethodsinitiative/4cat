@@ -57,6 +57,7 @@ class AnnotateImages(ProcessorPreset):
             },
             "features": {
                 "type": UserInput.OPTION_MULTI,
+                "mandatory": True,
                 "help": "Features",
                 "options": {
                     "LABEL_DETECTION": "Label Detection",
