@@ -35,13 +35,12 @@ class ConvertText(BasicProcessor):
         options = {
             "columns": {
                 "type": UserInput.OPTION_TEXT,
-                "default": ["body"],
+                "default": "body",
                 "help": "Columns with texts to replace",
             },
             "find": {
                 "type": UserInput.OPTION_TEXT,
                 "default": "",
-                "mandatory": True,
                 "help": "Text to replace",
                 "tooltip": "Multiple values can be replaced; separate with comma.",
             },
@@ -121,16 +120,22 @@ class ConvertText(BasicProcessor):
     @staticmethod
     def validate_query(query, request, config):
         """
-        Check that the text to replace works as a regular expression
+        Check that there is text to replace, and that it can be used
 
-        This only fails when the text is meant to be read as one; it is
-        otherwise escaped before use.
+        Spaces are valid text to replace, so only a truly empty value is
+        refused. The `mandatory` setting would refuse spaces as well.
+
+        Compiling only fails when the text is meant to be read as a regular
+        expression; it is otherwise escaped before use.
 
         :param dict query:  Query parameters, from client-side.
         :param request:  Flask request
         :param ConfigManager|None config:  Configuration reader (context-aware)
         :return dict:  Safe query parameters
         """
+        if not query.get("find"):
+            raise QueryParametersException("Please indicate what text should be replaced.")
+
         ConvertText.compile_find(query.get("find"), query.get("as_regex"), query.get("case-sensitive"))
 
         return query
