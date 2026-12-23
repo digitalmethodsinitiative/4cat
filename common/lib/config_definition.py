@@ -643,7 +643,7 @@ config_definition = {
                 "options": {
                     "ollama": "Ollama",
                     "litellm": "LiteLLM",
-                    "openai-like": "OpenAI compatible API (LM Studio, llama.ccp, vLLM, etc)",
+                    "openai-like": "OpenAI compatible API (LM Studio, llama.cpp, vLLM, etc)",
                     "thirdparty": "Third-party models from OpenAI, Anthropic, Mistral, etc",
                     "none": "None",
                 },
