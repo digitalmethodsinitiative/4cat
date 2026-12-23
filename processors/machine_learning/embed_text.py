@@ -27,7 +27,7 @@ class GenerateTextEmbeddings(BasicProcessor):
     hosted on a configured LLM server.
     """
     type = "text-embeddings"  # job type ID
-    category = "Text analysis"  # category
+    category = "Machine learning"  # category
     title = "Generate text embeddings"  # title displayed in UI
     description = ("Generate a numerical representation (an 'embedding') of the text of each item using an LLM embedding "
                    "model. Embeddings can be used to e.g. map, cluster, and retrieve similar kinds of texts. Requires "
