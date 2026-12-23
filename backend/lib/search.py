@@ -74,10 +74,11 @@ class Search(BasicProcessor, ABC):
 
 		# credentials should not end up in the log. including "api_" and "next"
 		options = self.get_options(config=self.config)
-		self.log.info("Querying: %s" % str({
+		logged_parameters = {
 			k: v for k, v in query_parameters.items()
 			if k != "next" and not k.startswith("api_") and not options.get(k, {}).get("sensitive", False)
-		}))
+		}
+		self.log.info(f"Querying: {logged_parameters}")
 
 		# Execute the relevant query (string-based, random, countryflag-based)
 		try:

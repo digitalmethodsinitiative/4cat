@@ -262,7 +262,7 @@ def test_kiwi_options_shown_when_they_apply(language, tokenizer, kiwi_runs):
     """
     form = {"language": language, "tokenizer_type": tokenizer, "kiwi_word_classes": "nouns", "kiwi_stopwords": "on",
             "filter": "copy-language"}
-    parsed = UserInput.parse_all(Tokenise.get_options(config=mock_config()), form)
+    parsed = UserInput.parse_all(Tokenise.get_options(config=mock_config()), form, silently_correct=True)
     assert ("kiwi_word_classes" in parsed) is kiwi_runs
     assert ("kiwi_stopwords" in parsed) is kiwi_runs
     assert ("filter" in parsed) is not kiwi_runs

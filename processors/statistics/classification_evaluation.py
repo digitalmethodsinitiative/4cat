@@ -112,6 +112,8 @@ class ClassificationEvaluation(BasicProcessor):
         metrics = self.parameters.get("metrics", [])
         if not metrics:
             self.dataset.finish_with_error("Please select at least one evaluation metric")
+            return
+
         get_accuracy = True if "accuracy" in metrics else False
         get_precision = True if "precision" in metrics else False
         precision_average = self.parameters.get("precision_average", "macro")
