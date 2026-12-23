@@ -2,9 +2,10 @@
 Assign each embedding to a cluster of similar items.
 """
 import json
-import multiprocessing
+import shutil
+import sys
 from collections import Counter
-from queue import Empty
+from pathlib import Path
 
 import numpy as np
 import psutil
@@ -13,7 +14,7 @@ from backend.lib.processor import BasicProcessor
 from common.lib.compatibility import Compatibility
 from common.lib.embeddings import (EMBEDDING_QUEUE, MAX_TO_ANALYSE, amount_option, items_to_read, normalise_in_place,
                                    read_embedding_matrix)
-from common.lib.exceptions import ProcessorInterruptedException
+from common.lib.exceptions import ProcessorException, ProcessorInterruptedException
 from common.lib.item_mapping import MappedItem, value_or_missing
 from common.lib.user_input import UserInput
 
@@ -27,23 +28,39 @@ __email__ = "4cat@oilab.eu"
 SILHOUETTE_SAMPLE = 5000
 
 
-def _cluster_in_child(matrix, parameters, messages):
-    """
-    Reduce and cluster in a child process, reporting back through a queue.
+# The main 4CAT folder, where a new Python process can find 4CAT's code
+FOURCAT_FOLDER = Path(__file__).resolve().parents[2]
 
-    :param matrix:  2D numpy array, one normalised embedding per row
-    :param dict parameters:  Processor parameters
-    :param messages:  Queue for `(kind, value)` tuples: `log` and `status`
-      messages, then `labels` - carrying `(labels, membership strengths)` -
-      or `error`
+
+def cluster_saved_embeddings(folder: Path):
     """
-    try:
-        labels, probabilities = ClusterEmbeddings.reduce_and_cluster(
-            matrix, parameters, lambda kind, message: messages.put((kind, message)))
-        messages.put(("labels", (labels, probabilities)))
-    except Exception as e:
-        messages.put(("error", f"{type(e).__name__}: {e}"))
-        raise
+    Reduce and cluster embeddings that were saved in a folder.
+
+    This runs in its own Python process, started by the processor below. It
+    reads `embeddings.npy` and `parameters.json`, and writes `labels.npy` and,
+    for HDBSCAN, `strengths.npy`. Progress goes to `messages.ndjson`, one
+    `[kind, message]` per line, with kind `log`, `status` or `error`.
+
+    :param Path folder:  Folder with the saved embeddings
+    """
+    with folder.joinpath("messages.ndjson").open("a", encoding="utf-8") as outfile:
+        def report(kind, message):
+            outfile.write(json.dumps([kind, message]) + "\n")
+            outfile.flush()
+
+        try:
+            parameters = json.loads(folder.joinpath("parameters.json").read_text(encoding="utf-8"))
+            # read from the file when needed, rather than all at once; "c"
+            # means that changes to the array are not written to the file
+            matrix = np.load(folder.joinpath("embeddings.npy"), mmap_mode="c")
+            labels, strengths = ClusterEmbeddings.reduce_and_cluster(matrix, parameters, report)
+
+            np.save(folder.joinpath("labels.npy"), labels)
+            if strengths is not None:
+                np.save(folder.joinpath("strengths.npy"), strengths)
+        except Exception as e:
+            report("error", f"{type(e).__name__}: {e}")
+            raise
 
 
 class ClusterEmbeddings(BasicProcessor):
@@ -229,7 +246,7 @@ class ClusterEmbeddings(BasicProcessor):
             self.dataset.log("Clustering the full vectors with HDBSCAN. This often finds few clusters and much noise; "
                              "reducing with UMAP first usually works better.")
 
-        clustered = self.reduce_and_cluster_in_child(matrix)
+        clustered = self.cluster_in_new_process(matrix)
         if clustered is None:
             del matrix
             return
@@ -329,60 +346,79 @@ class ClusterEmbeddings(BasicProcessor):
             return [record.get("id")]
         return record.get("post_ids") or None
 
-    def reduce_and_cluster_in_child(self, matrix) -> np.ndarray | None:
+    def cluster_in_new_process(self, matrix) -> tuple | None:
         """
-        Reduce and cluster the embeddings in a separate process.
+        Reduce and cluster the embeddings in a new Python process.
 
-        Similar to colink_urls process spawning.
+        In a separate process, clustering can be stopped when the user cancels
+        it or when memory runs out. It has to be a new process, not a copy of
+        the backend (which is what `multiprocessing` makes on Linux): UMAP and
+        scikit-learn crash or freeze in a copy if the backend has already used
+        them.
 
         :param matrix:  2D numpy array, one normalised embedding per row
         :return tuple|None:  `(cluster labels, membership strengths or None)`,
           or `None` if the dataset was finished with an error
         """
-        def report(kind, message):
-            (self.dataset.log if kind == "log" else self.dataset.update_status)(message)
+        folder = self.dataset.get_staging_area().resolve()
+        messages_path = folder.joinpath("messages.ndjson")
+        messages_path.touch()
+        errors = []
 
-        if "fork" not in multiprocessing.get_all_start_methods():
-            return self.reduce_and_cluster(matrix, self.parameters, report)
+        def pass_on_messages():
+            while True:
+                position = messages.tell()
+                line = messages.readline()
+                if not line.endswith("\n"):
+                    # nothing new, or a line that is still being written
+                    messages.seek(position)
+                    return
 
-        context = multiprocessing.get_context("fork")
-        messages = context.Queue()
-        child = context.Process(target=_cluster_in_child, args=(matrix, self.parameters, messages))
-        child.start()
-
-        result, error = None, None
-        try:
-            while result is None and error is None:
-                if self.interrupted:
-                    raise ProcessorInterruptedException("Interrupted while clustering embeddings")
-                if psutil.virtual_memory().percent >= 90:
-                    self.log.warning(f"Memory usage above 90% while clustering; terminating clustering for dataset "
-                                     f"{self.dataset.key}")
-                    error = "Clustering was stopped because memory usage exceeded 90%. Try fewer items."
-                    break
-
-                try:
-                    kind, value = messages.get(timeout=0.5)
-                except Empty:
-                    if not child.is_alive():
-                        error = f"Clustering stopped unexpectedly (exit code {child.exitcode})."
-                    continue
-
-                if kind == "labels":
-                    result = value
-                elif kind == "error":
-                    error = f"Clustering failed: {value}"
+                kind, message = json.loads(line)
+                if kind == "error":
+                    errors.append(f"Clustering failed: {message}")
+                elif kind == "log":
+                    self.dataset.log(message)
                 else:
-                    report(kind, value)
-        finally:
-            if result is None and child.is_alive():
-                child.terminate()
-            child.join(timeout=5)
+                    self.dataset.update_status(message)
 
-        if error:
-            self.dataset.finish_with_error(error)
+        def while_clustering():
+            pass_on_messages()
+            if psutil.virtual_memory().percent >= 90:
+                self.log.warning(f"Memory usage above 90% while clustering; terminating clustering for dataset "
+                                 f"{self.dataset.key}")
+                raise ProcessorException("Clustering was stopped because memory usage exceeded 90%. Try fewer items.")
+
+        try:
+            np.save(folder.joinpath("embeddings.npy"), matrix)
+            folder.joinpath("parameters.json").write_text(json.dumps(self.parameters), encoding="utf-8")
+
+            with messages_path.open(encoding="utf-8") as messages:
+                process = self.run_interruptable_process(
+                    [sys.executable, "-m", "processors.machine_learning.cluster_embeddings", str(folder)],
+                    exception_message="Interrupted while clustering embeddings",
+                    while_waiting=while_clustering,
+                    cwd=FOURCAT_FOLDER,
+                )
+                # the last messages, sent just before the process ended
+                pass_on_messages()
+
+            if process.returncode != 0:
+                self.log.warning(f"Clustering for dataset {self.dataset.key} ended with exit code "
+                                 f"{process.returncode}: {process.stderr.decode('utf-8', errors='replace')[-2000:]}")
+                raise ProcessorException(errors[0] if errors else f"Clustering stopped unexpectedly (exit code "
+                                                                  f"{process.returncode}).")
+
+            strengths_path = folder.joinpath("strengths.npy")
+            return (np.load(folder.joinpath("labels.npy")),
+                    np.load(strengths_path) if strengths_path.exists() else None)
+        except ProcessorException as e:
+            self.dataset.finish_with_error(str(e))
             return None
-        return result
+        finally:
+            # the saved embeddings can be several GB, so do not keep them until
+            # the results are written
+            shutil.rmtree(folder, ignore_errors=True)
 
     @staticmethod
     def reduce_and_cluster(matrix, parameters: dict, report) -> np.ndarray:
@@ -539,3 +575,9 @@ class ClusterEmbeddings(BasicProcessor):
             "embedding": " ".join([str(value) for value in embedding]),
             "timestamp": item.get("time_created"),
         })
+
+
+if __name__ == "__main__":
+    # not used by 4CAT when it loads this file; this is what runs in the new
+    # process that `cluster_in_new_process()` starts
+    cluster_saved_embeddings(Path(sys.argv[1]))

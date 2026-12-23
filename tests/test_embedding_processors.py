@@ -1362,6 +1362,7 @@ def blobs(per_group=20, groups=3, dimensions=16, seed=3):
 
 def run_clustering(tmp_path, items, **parameters):
     """Cluster the given embedding items; return the processor."""
+    from unittest.mock import MagicMock
     from processors.machine_learning.cluster_embeddings import ClusterEmbeddings
 
     processor = ClusterEmbeddings.__new__(ClusterEmbeddings)
@@ -1370,6 +1371,7 @@ def run_clustering(tmp_path, items, **parameters):
     processor.dataset = FakeDataset(tmp_path, name="clustered")
     processor.dataset.path = tmp_path / "clustered.ndjson"
     processor.source_dataset, processor.interrupted = Source(items), False
+    processor.log = MagicMock()
     processor.saved_annotations = []
     processor.save_annotations = lambda annotations, **kwargs: processor.saved_annotations.extend(annotations)
     processor.process()
@@ -1424,20 +1426,73 @@ def test_hdbscan_leaves_outliers_out(tmp_path):
     assert same_grouping(clusters[:-3], truth)
 
 
-def test_hdbscan_min_samples_does_not_follow_min_cluster_size(tmp_path):
+def test_hdbscan_min_samples_does_not_follow_min_cluster_size():
     from types import SimpleNamespace
     from unittest.mock import patch
     import numpy as np
+    from processors.machine_learning.cluster_embeddings import ClusterEmbeddings
 
-    items, _ = blobs()
+    # called directly: clustering normally runs in another process, where the
+    # stand-in for HDBSCAN would not be used
+    matrix = np.random.default_rng(1).normal(size=(45, 16))
     with patch("sklearn.cluster.HDBSCAN") as hdbscan:
-        hdbscan.return_value.fit.side_effect = lambda matrix: SimpleNamespace(
-            labels_=np.zeros(len(matrix), dtype=int), probabilities_=np.ones(len(matrix)))
-        run_clustering(tmp_path, items, algorithm="hdbscan", min_cluster_size=20)
+        hdbscan.return_value.fit.return_value = SimpleNamespace(labels_=None, probabilities_=None)
+        ClusterEmbeddings.cluster(matrix, {"algorithm": "hdbscan", "min_cluster_size": 20}, lambda kind, message: None)
 
     # the default, not the cluster size: the neighbour search holds items x min_samples values
     assert hdbscan.call_args.kwargs["min_samples"] == 10
     assert hdbscan.call_args.kwargs["algorithm"] == "kd_tree"
+
+
+def test_clustering_works_after_the_backend_used_scikit_learn(tmp_path):
+    """
+    Clustering needs a new process: in a copy of a process that has already
+    used scikit-learn or UMAP, it freezes or crashes.
+    """
+    import numpy as np
+    from sklearn.cluster import KMeans
+    KMeans(n_clusters=2, n_init="auto").fit(np.random.default_rng(1).normal(size=(50, 4)))
+
+    items, truth = blobs()
+    processor = run_clustering(tmp_path, items)
+    assert processor.dataset.error is None, processor.dataset.error
+    assert same_grouping([record["cluster"] for record in read_records(processor.dataset.path)], truth)
+    # the embeddings saved for the other process are not left behind
+    assert not list(tmp_path.glob("staging-*"))
+
+
+def test_an_error_while_clustering_reaches_the_user(tmp_path):
+    items, _ = blobs()
+    processor = run_clustering(tmp_path, items, n_clusters="many")
+    assert processor.dataset.error.startswith("Clustering failed: TypeError")
+    # the full error goes to the 4CAT log
+    assert "Traceback" in processor.log.warning.call_args.args[0]
+
+
+def test_clustering_stops_when_memory_is_full(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from processors.machine_learning import cluster_embeddings as module
+
+    monkeypatch.setattr(module.psutil, "virtual_memory", lambda: SimpleNamespace(percent=95))
+    items, _ = blobs()
+    processor = run_clustering(tmp_path, items)
+    assert "memory usage exceeded 90%" in processor.dataset.error
+    assert not list(tmp_path.glob("staging-*"))
+
+
+def test_clustering_can_be_canceled(tmp_path):
+    from unittest.mock import MagicMock
+    import numpy as np
+    from common.lib.exceptions import WorkerInterruptedException
+    from processors.machine_learning.cluster_embeddings import ClusterEmbeddings
+
+    processor = ClusterEmbeddings.__new__(ClusterEmbeddings)
+    processor.dataset, processor.log = FakeDataset(tmp_path), MagicMock()
+    processor.parameters, processor.interrupted = {"algorithm": "kmeans"}, ClusterEmbeddings.INTERRUPT_CANCEL
+
+    with pytest.raises(WorkerInterruptedException):
+        processor.cluster_in_new_process(np.random.default_rng(1).normal(size=(50, 4)))
+    assert not list(tmp_path.glob("staging-*"))
 
 
 def test_clustering_can_reduce_first(tmp_path):
