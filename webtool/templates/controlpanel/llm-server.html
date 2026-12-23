@@ -83,11 +83,14 @@
             <p>LLMs enabled here will be available to people in LLM-powered processors (e.g. 'LLM Prompter'). Models
             available through Ollama can be deleted directly from 4CAT; models on other servers need to be managed via
             that server's own interface.</p>
+            <p>4CAT tries to detect what each model can be used for. If it gets this wrong, choose the right option
+            under 'Used for'. Embedding models turn text or media into numbers and cannot be prompted.</p>
             <form action="{{ url_for("llm.llm_panel") }}" method="POST">
                 <table class="fullwidth notification-table cp-table">
                     <tr>
                         <th colspan="2">Name</th>
                         <th>Capabilities</th>
+                        <th>Used for</th>
                         <th>Manage</th>
                     </tr>
                     {% set table = namespace(current=0) %}
@@ -97,7 +100,7 @@
                                 {% set table.current = model.server %}
                                 <tr>
                                     <td><input class="copy-from d-all-models-enable-{{ model.server|replace(".", "")|replace(":", "") }}" type="checkbox" name="enable-{{ model_id }}"></td>
-                                    <td colspan="3"><a href="{{ servers[model.server].url }}">{{ servers[model.server]['name'] }}</a></td>
+                                    <td colspan="4"><a href="{{ servers[model.server].url }}">{{ servers[model.server]['name'] }}</a></td>
                                 </tr>
                             {% endif %}
                             <tr>
@@ -111,7 +114,23 @@
                                     {% endif %}
                                 </td>
                                 <td>
-                                    <span class="property-badge">{{ model.supported_media_types | join(", ") }}</span>
+                                    {% if model.supported_media_types %}
+                                        {% for supported_media_type in model.supported_media_types %}
+                                            <span class="property-badge">{{ supported_media_type }}</span>
+                                        {% endfor %}
+                                    {% elif model.model_card %}
+                                        <a href="{{ model.model_card }}" target="_blank">
+                                            <span class="property-badge">See model card</span>
+                                        </a>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    <select name="tasks:{{ model_id }}" aria-label="Used for">
+                                        <option value="auto">Automatic ({{ model_tasks[model_id].detected }})</option>
+                                        {% for choice, details in task_choices.items() %}
+                                            <option value="{{ choice }}"{% if model_tasks[model_id].chosen == choice %} selected="selected"{% endif %}>{{ details.label }}</option>
+                                        {% endfor %}
+                                    </select>
                                 </td>
                                 <td>
                                     {% if servers[model.server].type == "ollama" %}
@@ -125,7 +144,7 @@
                         {% endfor %}
                     {% else %}
                         <tr>
-                            <td colspan="4">
+                            <td colspan="5">
                                 {% if servers %}
                                     No models found. Use the <strong>Refresh</strong> button to fetch available models,
                                     or install a new model below with compatible servers.

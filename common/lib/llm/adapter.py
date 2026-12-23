@@ -15,6 +15,8 @@ from langchain_openai import ChatOpenAI
 from langchain_mistralai import ChatMistralAI
 from langchain_deepseek import ChatDeepSeek
 
+from common.lib.llm.llm_client import get_auth_headers
+
 
 class LLMAdapter:
     def __init__(
@@ -99,8 +101,9 @@ class LLMAdapter:
             # header. Ollama's SDK takes extra headers via client_kwargs, so
             # pass them there; without this the request goes out unauthenticated
             # and the proxy rejects it, even though the model list loads fine.
-            if self.server.get("auth_header"):
-                self.client_kwargs.setdefault("headers", {})[self.server["auth_header"]] = self.server["auth_key"]
+            auth_headers = get_auth_headers(self.server)
+            if auth_headers:
+                self.client_kwargs.setdefault("headers", {}).update(auth_headers)
             chat_params.update({"client_kwargs": self.client_kwargs})
 
         elif wrapper in {"litellm", "openai-like"}:
@@ -108,12 +111,9 @@ class LLMAdapter:
             url += "v1/" if not url.endswith("v1/") else ""
 
             chat_params.update({"base_url": url})
-            if self.server.get("auth_header"):
-                chat_params.update({
-                    "default_headers": {
-                        self.server["auth_header"]: self.server["auth_key"]
-                    }
-                })
+            auth_headers = get_auth_headers(self.server)
+            if auth_headers:
+                chat_params.update({"default_headers": auth_headers})
 
             adapter_class = ChatOpenAI
 
