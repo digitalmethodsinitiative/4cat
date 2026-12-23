@@ -11,7 +11,7 @@ import psutil
 
 from backend.lib.processor import BasicProcessor
 from common.lib.compatibility import Compatibility
-from common.lib.embeddings import (EMBEDDING_QUEUE, amount_option, items_to_read, normalise_in_place,
+from common.lib.embeddings import (EMBEDDING_QUEUE, MAX_TO_ANALYSE, amount_option, items_to_read, normalise_in_place,
                                    read_embedding_matrix)
 from common.lib.exceptions import ProcessorInterruptedException
 from common.lib.item_mapping import MappedItem, value_or_missing
@@ -185,7 +185,8 @@ class ClusterEmbeddings(BasicProcessor):
                 "tooltip": "Check what is recommended for k-means/HBDSCAN and test with your data.",
                 "requires": "reduce_first==true",
             },
-            "amount": amount_option(config, "Clustering on a reduction slows down on very large datasets."),
+            "amount": amount_option(config, MAX_TO_ANALYSE, "Clustering on a reduction slows down on very large "
+                                                            "datasets."),
             "save_annotations": {
                 "type": UserInput.OPTION_ANNOTATIONS,
                 "options": {
@@ -206,7 +207,7 @@ class ClusterEmbeddings(BasicProcessor):
         with its cluster. Holding the records themselves in between would keep
         every vector in memory a second time, as Python numbers.
         """
-        max_processed = items_to_read(self.parameters, self.config, self.source_dataset.num_rows)
+        max_processed = items_to_read(self.parameters, self.config, MAX_TO_ANALYSE, self.source_dataset.num_rows)
 
         self.dataset.update_status("Reading embeddings")
         try:

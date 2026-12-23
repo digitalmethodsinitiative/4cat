@@ -30,7 +30,6 @@ class EmbedVideos(EmbedMedia):
     media_label_plural = "videos"
     model_requirement_note = "not only text or images"
     working_filename = "compressed.mp4"
-    annotation_label = "video embedding"
 
     compatibility = Compatibility(
         media_types={"video"},
@@ -66,24 +65,16 @@ class EmbedVideos(EmbedMedia):
                 "min": 0,
                 "max": 100,
                 "coerce_type": int,
-                "tooltip": "The percentage point of the frame will be used to represent the video",
+                "tooltip": "How far into the video to take the frame. 0 is the first frame, 100 is one second before "
+                           "the end.",
                 "requires": "model^=ollama",
             },
             "include_audio": {
                 "type": UserInput.OPTION_TOGGLE,
                 "help": "Include audio",
-                "default": True,
-                "tooltip": "Embed the audio along with the frame. Videos with no audio track are "
-                           "embedded from the frame alone.",
-                "requires": "model^=ollama",
-            },
-            "container_audio": {
-                "type": UserInput.OPTION_TOGGLE,
-                "help": "Include ",
                 "default": False,
-                "tooltip": "Send the audio as a second part of the same request, which the model fuses into one "
-                           "vector together with the clip. Only enable this for a model that accepts audio.",
-                "requires": "model!^=ollama",
+                "tooltip": "Embed the audio together with the video, or with the single frame on Ollama. Only "
+                           "enable this for a model that accepts audio.",
             },
             "audio_seconds": {
                 "type": UserInput.OPTION_TEXT,
@@ -92,14 +83,13 @@ class EmbedVideos(EmbedMedia):
                 "min": 5,
                 "max": 80,
                 "coerce_type": int,
-                "tooltip": "Taken from the start of the clip, or from the frame position on Ollama. Models refuse "
-                           "more than about 80 seconds of audio in one request, whatever the context setting.",
-                "requires": "include_audio==true || container_audio==true",
+                "tooltip": "Taken from the start of the clip, or from the frame position on Ollama. Max: 80.",
+                "requires": "include_audio==true",
             },
             "compression_info": {
                 "type": UserInput.OPTION_INFO,
-                "help": "Compression speeds up requests. Reducing the frame rate helps the most, and most models only "
-                        "embed based on a few video frames anyway. Long or large videos can also exceed the model's "
+                "help": "Compression speeds up requests. Reducing the frame rate helps the most and most models only "
+                        "embed based on a few video frames. Long or large videos can also exceed the model's "
                         "context window and be rejected.",
                 "requires": "model!^=ollama",
             },
@@ -110,7 +100,7 @@ class EmbedVideos(EmbedMedia):
                 "min": 1,
                 "max": 600,
                 "coerce_type": int,
-                "tooltip": "Longer videos are cut off at this point.",
+                "tooltip": "Longer videos are cut off at this point. Max: 600s.",
                 "requires": "model!^=ollama",
             },
             "fps": {
@@ -120,7 +110,7 @@ class EmbedVideos(EmbedMedia):
                 "min": 0.1,
                 "max": 30,
                 "coerce_type": float,
-                "tooltip": "Match this to how many frames the model samples. Higher values mostly add bytes.",
+                "tooltip": "Match this to how many frames the model samples. Higher values mostly add bytes. Max: 30.",
                 "requires": "model!^=ollama",
             },
             "max_size": {
@@ -131,7 +121,7 @@ class EmbedVideos(EmbedMedia):
                 "max": 1920,
                 "coerce_type": int,
                 "tooltip": "Videos, or the single frame on Ollama, are scaled down to this, keeping their aspect "
-                           "ratio.",
+                           "ratio. Max: 1920.",
             },
             "crf": {
                 "type": UserInput.OPTION_TEXT,
@@ -164,7 +154,7 @@ class EmbedVideos(EmbedMedia):
 
         :return bool:  True when the model is served by Ollama
         """
-        return str(self.parameters.get("model", "")).startswith("ollama")
+        return self.server_type == "ollama"
 
     def accepts_audio(self) -> bool:
         """
@@ -172,10 +162,7 @@ class EmbedVideos(EmbedMedia):
 
         :return bool:  True when the audio track should be embedded too
         """
-        if self.single_frame_mode():
-            return bool(self.parameters.get("include_audio", True))
-
-        return bool(self.parameters.get("container_audio", False))
+        return bool(self.parameters.get("include_audio", False))
 
     def prepare_media(self, media_path, output_path) -> tuple:
         """
@@ -190,6 +177,18 @@ class EmbedVideos(EmbedMedia):
 
         return self.prepare_container(media_path, output_path)
 
+    def get_scale_filter(self) -> str:
+        """
+        Make a video or frame fit the chosen size, and never make it larger.
+
+        Sizes are rounded down to even numbers, which H.264 requires.
+
+        :return str:  Filter for ffmpeg's `-vf`
+        """
+        max_size = self.parameters.get("max_size", 448)
+        return (f"scale='min({max_size},iw)':'min({max_size},ih)'"
+                f":force_original_aspect_ratio=decrease:force_divisible_by=2")
+
     def prepare_frame_and_audio(self, media_path, output_path) -> tuple:
         """
         Reduce a video to one frame and, optionally, its soundtrack.
@@ -200,15 +199,14 @@ class EmbedVideos(EmbedMedia):
         :param Path output_path:  Working path, whose stem is reused
         :return tuple:  `(list of descriptors, original size, sent size)`
         """
-        position = self.parameters.get("frame_position", 10) / 100
-        offset = self.probe_duration(media_path) * position
+        offset = self.get_start_time(media_path, self.parameters.get("frame_position", 10))
 
         frame_path = output_path.with_suffix(".frame.jpg")
         frame_path.unlink(missing_ok=True)
         result = self.run_interruptable_process([
             self.ffmpeg, "-y", "-ss", f"{offset:.3f}", "-i", str(media_path),
             "-frames:v", "1",
-            "-vf", f"scale='min({self.parameters.get('max_size', 448)},iw)':-2",
+            "-vf", self.get_scale_filter(),
             "-q:v", "3", str(frame_path),
         ], cleanup_paths=(frame_path,))
 
@@ -252,36 +250,15 @@ class EmbedVideos(EmbedMedia):
         ], cleanup_paths=(audio_path,))
 
         descriptor, size = None, 0
-        if result.returncode == 0 and audio_path.exists() and audio_path.stat().st_size:
+        if result.returncode == 0 and self.has_sound(audio_path):
             descriptor = {"type": "audio", "mime": "audio/wav", "data": self.encode(audio_path)}
             size = audio_path.stat().st_size
         else:
-            # a silent clip, or one with no audio stream at all, is normal
-            self.dataset.log(f"{media_path.name}: no audio track, embedding the visuals alone")
+            # no audio at all, or none at this point in the video, is normal
+            self.dataset.log(f"{media_path.name}: no audio found, embedding the visuals alone")
 
         audio_path.unlink(missing_ok=True)
         return descriptor, size
-
-    def probe_duration(self, media_path) -> float:
-        """
-        Read a video's length, so a percentage can be turned into a timestamp.
-
-        :param Path media_path:  Video to measure
-        :return float:  Length in seconds, or 0.0 when it cannot be read
-        """
-        ffprobe = shutil.which("ffprobe".join(self.ffmpeg.rsplit("ffmpeg", 1))) if self.ffmpeg else None
-        if not ffprobe:
-            return 0.0
-
-        probe = self.run_interruptable_process([
-            ffprobe, "-v", "error", "-show_entries", "format=duration",
-            "-of", "default=noprint_wrappers=1:nokey=1", str(media_path),
-        ])
-
-        try:
-            return float(probe.stdout.decode("utf-8", errors="replace").strip())
-        except (ValueError, AttributeError):
-            return 0.0
 
     def prepare_container(self, media_path, output_path) -> tuple:
         """
@@ -296,11 +273,9 @@ class EmbedVideos(EmbedMedia):
         command = [
             self.ffmpeg, "-y", "-i", str(media_path),
             "-t", str(self.parameters.get("max_duration", 30)),
-            # scale down only if the video is larger; -2 keeps the other side
-            # even, which H.264 requires. tpad repeats the last frame once: a
-            # clip of a second or less otherwise ends up as a single frame.
-            "-vf", f"scale='min({self.parameters.get('max_size', 448)},iw)':-2,fps={self.parameters.get('fps', 1)},"
-                   f"tpad=stop_mode=clone:stop=1",
+            # tpad repeats the last frame once: a clip of a second or less
+            # otherwise ends up as a single frame.
+            "-vf", f"{self.get_scale_filter()},fps={self.parameters.get('fps', 1)},tpad=stop_mode=clone:stop=1",
             "-c:v", "libx264",
             "-crf", str(self.parameters.get("crf", 32)),
             "-preset", "veryfast",

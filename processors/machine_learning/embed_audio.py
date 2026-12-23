@@ -29,7 +29,6 @@ class EmbedAudio(EmbedMedia):
     media_label_plural = "audio files"
     model_requirement_note = "not only text or images"
     working_filename = "prepared.wav"
-    annotation_label = "audio embedding"
 
     compatibility = Compatibility(
         media_types={"audio"},
@@ -63,7 +62,7 @@ class EmbedAudio(EmbedMedia):
                 "min": 0,
                 "max": 100,
                 "coerce_type": int,
-                "tooltip": "The percentage point of where the audio starts.",
+                "tooltip": "How far into the recording to start. At 100, only the last second is used.",
             },
             "window_seconds": {
                 "type": UserInput.OPTION_TEXT,
@@ -101,8 +100,7 @@ class EmbedAudio(EmbedMedia):
         """
         output_path.unlink(missing_ok=True)
 
-        position = self.parameters.get("window_position", 10) / 100
-        offset = self.probe_duration(media_path) * position
+        offset = self.get_start_time(media_path, self.parameters.get("window_position", 0))
 
         result = self.run_interruptable_process([
             self.ffmpeg, "-y", "-ss", f"{offset:.3f}", "-i", str(media_path),
@@ -110,9 +108,12 @@ class EmbedAudio(EmbedMedia):
             "-vn", "-ac", "1", "-ar", "16000", str(output_path),
         ], cleanup_paths=(output_path,))
 
-        if result.returncode != 0 or not output_path.exists() or not output_path.stat().st_size:
+        if result.returncode != 0 or not output_path.exists():
             error = result.stderr.decode("utf-8", errors="replace") if result.stderr else ""
             raise RuntimeError(f"ffmpeg exited {result.returncode}: {' '.join(error.split(chr(10))[-2:])}")
+
+        if not self.has_sound(output_path):
+            raise RuntimeError("there is no audio in this file")
 
         original_size = media_path.stat().st_size
         sent_size = output_path.stat().st_size
@@ -123,25 +124,3 @@ class EmbedAudio(EmbedMedia):
         output_path.unlink(missing_ok=True)
 
         return payload, original_size, sent_size
-
-    def probe_duration(self, media_path) -> float:
-        """
-        Read a recording's length, so a percentage becomes a timestamp.
-
-        :param Path media_path:  File to measure
-        :return float:  Length in seconds, or 0.0 when it cannot be read
-        """
-        ffprobe = shutil.which("ffprobe".join(self.ffmpeg.rsplit("ffmpeg", 1))) if self.ffmpeg else None
-        if not ffprobe:
-            return 0.0
-
-        probe = self.run_interruptable_process([
-            ffprobe, "-v", "error", "-show_entries", "format=duration",
-            "-of", "default=noprint_wrappers=1:nokey=1", str(media_path),
-        ])
-
-        try:
-            return float(probe.stdout.decode("utf-8", errors="replace").strip())
-        except (ValueError, AttributeError):
-            # an unreadable duration is not worth failing over; start at 0
-            return 0.0

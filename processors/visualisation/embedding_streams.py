@@ -6,8 +6,8 @@ from collections import defaultdict
 
 import numpy as np
 
-from common.lib.embeddings import (EMBEDDING_QUEUE, amount_option, find_embedding, items_to_read, normalise_in_place,
-                                    read_embedding_matrix)
+from common.lib.embeddings import (EMBEDDING_QUEUE, MAX_TO_ANALYSE, amount_option, find_embedding, items_to_read,
+                                    normalise_in_place, read_embedding_matrix)
 from common.lib.exceptions import QueryParametersException
 from common.lib.user_input import UserInput
 from processors.machine_learning.embedding_similarity import embed_query
@@ -177,8 +177,8 @@ class EmbeddingStreams(EmbeddingMap):
                 "tooltip": "Shows a line representing the median distance per time window with a band from the 25th to "
                            "the 75th percentile.",
             },
-            "amount": amount_option(config, "Distances are measured between full embeddings, which are all held in "
-                                            "memory at once."),
+            "amount": amount_option(config, MAX_TO_ANALYSE, "Distances are measured between full embeddings, which are "
+                                                            "all held in memory at once."),
         }
 
         if cls.has_clusters(parent_dataset):
@@ -360,7 +360,8 @@ class EmbeddingStreams(EmbeddingMap):
         self.dataset.update_status("Reading embeddings")
         try:
             matrix, _, records = read_embedding_matrix(
-                self.source_dataset, items_to_read(parameters, self.config, self.source_dataset.num_rows), self,
+                self.source_dataset,
+                items_to_read(parameters, self.config, MAX_TO_ANALYSE, self.source_dataset.num_rows), self,
                 accept=accept, keep=keep)
         except ValueError:
             self.dataset.finish_with_error("The parent dataset contains embeddings of different sizes, so they "

@@ -14,38 +14,46 @@ STATUS_EVERY = 1000
 # Read embeddings in batches to avoid memory problems
 READ_BATCH = 8192
 
-MAX_EMBEDDINGS = "embeddings.max_embeddings"
+# Stop if this many items in a row are refused, unless they are just too long
+MAX_REFUSED = 10
+
+# Admin settings that limit how many items a single processor may use
+MAX_TEXTS_TO_EMBED = "embeddings.max_texts_to_embed"
+MAX_MEDIA_TO_EMBED = "embeddings.max_media_to_embed"
+MAX_TO_ANALYSE = "embeddings.max_to_analyse"
 
 # processor queue
 EMBEDDING_QUEUE = "embeddings"
 
 
-def get_max_items(config) -> int:
+def get_max_items(config, setting: str) -> int:
     """
-    The most embeddings a processor may read.
+    The most items a processor may use.
 
     :param config:  Configuration reader, or `None` if there is none to read
-    :return int:  Most embeddings to read, or 0 for no limit
+    :param str setting:  Admin setting with the limit
+    :return int:  Most items to use, or 0 for no limit
     """
     if config is None:
         return 0
 
     try:
-        return max(0, int(config.get(MAX_EMBEDDINGS, 0) or 0))
+        return max(0, int(config.get(setting, 0) or 0))
     except (TypeError, ValueError):
         return 0
 
 
-def amount_option(config, tooltip: str, default: int = 0) -> dict:
+def amount_option(config, setting: str, tooltip: str, default: int = 0) -> dict:
     """
     The 'No. of items' option capped by admin setting. Follows the image visualisation processors.
 
     :param config:  Configuration reader, or `None`
+    :param str setting:  Admin setting with the limit
     :param str tooltip:  Tooltip saying what a larger number costs
     :param int default:  Number to start the option at
     :return dict:  Option definition
     """
-    maximum = get_max_items(config)
+    maximum = get_max_items(config, setting)
 
     option = {
         "type": UserInput.OPTION_TEXT,
@@ -53,8 +61,8 @@ def amount_option(config, tooltip: str, default: int = 0) -> dict:
         "default": min(default, maximum) if (default and maximum) else default,
         "min": 0,
         "coerce_type": int,
-        "tooltip": tooltip + (f" '0' uses all embeddings, up to the {maximum:,} this 4CAT allows."
-                              if maximum else " '0' uses all embeddings."),
+        "tooltip": tooltip + (f" '0' uses all items, up to the {maximum:,} this 4CAT allows."
+                              if maximum else " '0' uses all items."),
     }
 
     if maximum:
@@ -63,17 +71,18 @@ def amount_option(config, tooltip: str, default: int = 0) -> dict:
     return option
 
 
-def items_to_read(parameters: dict, config, available: int) -> int:
+def items_to_read(parameters: dict, config, setting: str, available: int) -> int:
     """
-    How many embeddings to read.
+    How many items to read.
 
     :param dict parameters:  Processor parameters
     :param config:  Configuration reader, or `None`
-    :param int available:  Embeddings in the parent dataset
-    :return int:  Number of embeddings to read
+    :param str setting:  Admin setting with the limit
+    :param int available:  Items in the parent dataset
+    :return int:  Number of items to read
     """
     wanted = parameters.get("amount", 0) or available
-    maximum = get_max_items(config)
+    maximum = get_max_items(config, setting)
 
     if maximum:
         wanted = min(wanted, maximum)

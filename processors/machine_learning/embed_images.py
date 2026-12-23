@@ -30,7 +30,6 @@ class EmbedImages(EmbedMedia):
     media_label_plural = "images"
     model_requirement_note = "not only text"
     working_filename = "compressed.jpg"
-    annotation_label = "image embedding"
 
     compatibility = Compatibility(
         media_types={"image"},
