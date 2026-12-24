@@ -1,6 +1,7 @@
 """
 Tests for the frame extractor, which writes a folder of frames per video
 """
+import importlib
 import json
 import pathlib
 import re
@@ -8,6 +9,7 @@ import zipfile
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
 from packaging import version
 
 from backend.lib.processor import BasicProcessor
@@ -556,3 +558,20 @@ def test_the_frame_size_option_comes_before_the_output_file(tmp_path, monkeypatc
 
     assert command[-1].endswith(".jpeg"), f"the output file should come last: {command}"
     assert "-s" in command[:-1], f"the frame size should come before the output file: {command}"
+
+
+@pytest.mark.parametrize("frames", [VideoFrames, VideoSceneFrames])
+def test_frames_are_only_offered_to_processors_that_can_open_them(frames):
+    """Frames are images in folders, and some image processors cannot find files in folders"""
+    def is_offered(module_name, class_name):
+        processor = getattr(importlib.import_module(f"processors.{module_name}"), class_name)
+        # every setting is on, so that only the type of dataset matters
+        return processor.is_compatible_with(frames, config=SimpleNamespace(get=lambda *args, **kwargs: True))
+
+    assert is_offered("conversion.hash_images", "ImageHasher")
+    assert is_offered("visualisation.media_thumbnails", "MediaThumbnails")
+
+    assert not is_offered("machine_learning.blip2_image_caption", "CategorizeImagesCLIP")
+    assert not is_offered("machine_learning.clip_categorize_images", "CategorizeImagesCLIP")
+    assert not is_offered("machine_learning.pix-plot", "PixPlotGenerator")
+    assert not is_offered("machine_learning.text_from_image", "ImageTextDetector")

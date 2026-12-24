@@ -30,7 +30,9 @@ class CategorizeImagesCLIP(BasicProcessor):
     extension = "ndjson"  # extension of result file, used internally and in UI
 
     # image datasets (image archives or image-downloader output), when CLIP is enabled
-    compatibility = Compatibility(media_types={"image"}, type_prefixes={"image-downloader"}, required_settings={"dmi-service-manager.cc_clip_enabled", "dmi-service-manager.ab_server_address"}, preferred_followups=["image-category-wall"])
+    # Not on extracted video frames: those are in a folder per video, and this processor cannot find
+    # files that are in folders yet.
+    compatibility = Compatibility(media_types={"image"}, type_prefixes={"image-downloader"}, excluded_types={"video-frames", "video-scene-frames"}, required_settings={"dmi-service-manager.cc_clip_enabled", "dmi-service-manager.ab_server_address"}, preferred_followups=["image-category-wall"])
 
     references = [
         "[OpenAI CLIP blog](https://openai.com/research/clip)",
