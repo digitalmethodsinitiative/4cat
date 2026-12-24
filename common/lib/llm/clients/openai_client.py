@@ -1,14 +1,14 @@
 """
 Centralized HTTP client for communicating with an OpenAI compatible server.
 
-This includes vLLM, llama.cpp and LM Studio. And LiteLLM, technically, but LiteLLM has
+This includes vLLM and LM Studio. And LiteLLM, technically, but LiteLLM has
 some useful API endpoints exclusive to it that we can benefit from, so use
 the dedicated class for tht instead.
 """
 import requests
 
-from common.lib.exceptions import LLMServerException
-from common.lib.llm.llm_client import LLMServerClient
+from common.lib.exceptions import LLMRequestRefusedException, LLMServerException, LLMServerUnavailableException
+from common.lib.llm.llm_client import LLMServerClient, get_request_error
 
 
 class OpenAICompatibleClient(LLMServerClient):
@@ -90,8 +90,23 @@ class OpenAICompatibleClient(LLMServerClient):
 
         return []
 
+    @classmethod
+    def can_embed_media(cls, model: dict, media_type: str) -> bool:
+        """
+        Check whether a model can embed images, video or audio.
+
+        These servers do not report this for embedding models, so this is always
+        possible. A model that cannot do it returns an error when it is used.
+
+        :param dict model:  A single `llm.available_models` entry.
+        :param str media_type:  `"image"`, `"video"` or `"audio"`.
+        :return bool:  Always True
+        """
+        return True
+
     def embed(self, model_id: str, inputs: list, media: list | None = None, timeout: int = 300,
-              instruction: str | None = None, dimensions: int | None = None) -> list[list[float]]:
+              instruction: str | None = None, dimensions: int | None = None,
+              cut_long_texts: bool = False) -> list[list[float]]:
         """
         Embed via the server's OpenAI-compatible `/v1/embeddings` endpoint.
 
@@ -121,6 +136,9 @@ class OpenAICompatibleClient(LLMServerClient):
         :param str instruction:  Sent as a system message with each item, as e.g.
           Qwen3-VL-Embedding expects. Only supported with media, since the
           request for text has no place for it.
+        :param bool cut_long_texts:  Embed only the beginning of a text that is
+          too long for the model, instead of raising an exception. Only works
+          with vLLM. Not used for media.
         :returns list[list[float]]:  One vector per input, in input order.
         :raises LLMServerException:  On transport failure, an error response, or
           a vector count that does not match the input count.
@@ -139,6 +157,9 @@ class OpenAICompatibleClient(LLMServerClient):
                 "text itself, in the format the model expects.")
 
         if not media:
+            if cut_long_texts:
+                inputs = [self.cut_text(model_id, text, timeout) for text in inputs]
+
             payload = {"model": model_id, "input": list(inputs)}
             if dimensions:
                 payload["dimensions"] = dimensions
@@ -171,6 +192,67 @@ class OpenAICompatibleClient(LLMServerClient):
             vectors += self._post_embeddings(payload, timeout, 1)
 
         return vectors
+
+    def cut_text(self, model_id: str, text: str, timeout: int = 300) -> str:
+        """
+        Get the beginning of a text, as much as the model can read.
+
+        vLLM can also cut texts itself, but then leaves out the mark for the end
+        of the text. Models such as Qwen3-Embedding need that mark, and return a
+        meaningless embedding without it.
+
+        :param str model_id:  Model ID within this server's context.
+        :param str text:  Text to cut
+        :param int timeout:  Request timeout in seconds.
+        :return str:  The beginning, or the whole text if it is short enough
+        :raises LLMRequestRefusedException:  If the server cannot do this
+        """
+        result = self._post_to_vllm("tokenize", {"model": model_id, "prompt": text, "add_special_tokens": False},
+                                    timeout)
+        tokens, longest = result.get("tokens"), result.get("max_model_len")
+        if not tokens or not longest:
+            raise LLMRequestRefusedException("The text is too long, and this server cannot tell where to cut it.")
+
+        # stay below the maximum: the server adds a few tokens of its own, and
+        # vLLM can get stuck on a text of exactly the maximum length
+        longest -= max(16, longest // 100)
+        if len(tokens) <= longest:
+            return text
+
+        result = self._post_to_vllm("detokenize", {"model": model_id, "tokens": tokens[:longest]}, timeout)
+        # the last character may have been cut in half
+        beginning = result.get("prompt", "").rstrip("\ufffd")
+        if not beginning:
+            raise LLMRequestRefusedException("The text is too long, and this server could not cut it.")
+
+        return beginning
+
+    def _post_to_vllm(self, path: str, payload: dict, timeout: int) -> dict:
+        """
+        Send a request that only vLLM supports.
+
+        :param str path:  Path on the server
+        :param dict payload:  Request body
+        :param int timeout:  Request timeout in seconds.
+        :return dict:  The response
+        :raises LLMRequestRefusedException:  If the server does not support it
+        """
+        url = f"{self.base_url}/{path}"
+        try:
+            response = self._session.post(url, headers=self._headers, json=payload, timeout=(self.timeout, timeout))
+        except requests.RequestException as e:
+            raise LLMServerUnavailableException(f"Could not reach {url}: {e}")
+
+        if response.status_code in (404, 405, 501):
+            raise LLMRequestRefusedException("The text is too long, and this server cannot cut it.")
+
+        if response.status_code != 200:
+            raise get_request_error(response.status_code, f"Server returned status {response.status_code} while "
+                                                          f"cutting a text: {response.text[:500]}")
+        try:
+            return response.json()
+        except ValueError as e:
+            raise LLMServerException(f"Server returned invalid JSON while cutting a text: {e}")
 
     @staticmethod
     def _media_content_part(item_media: dict) -> dict:

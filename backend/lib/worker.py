@@ -8,7 +8,8 @@ import shutil
 import time
 import abc
 
-from typing import Iterable
+from pathlib import Path
+from typing import Callable, Iterable
 
 from common.lib.queue import JobQueue
 from common.lib.database import Database
@@ -226,7 +227,7 @@ class BasicWorker(threading.Thread, metaclass=abc.ABCMeta):
         self.log.debug("Interrupt requested for worker %s/%s" % (self.job.data["jobtype"], self.job.data["remote_id"]))
         self.interrupted = level
 
-    def run_interruptable_process(self, command, exception_message: str="", wait_time: int=5, timeout: int=0, cleanup_paths: Iterable=[]) -> subprocess.CompletedProcess:
+    def run_interruptable_process(self, command, exception_message: str="", wait_time: int=5, timeout: int=0, cleanup_paths: Iterable=[], while_waiting: Callable | None=None, cwd: str | Path | None=None) -> subprocess.CompletedProcess:
         """
         Run a process and monitor while worker is active
 
@@ -248,6 +249,12 @@ class BasicWorker(threading.Thread, metaclass=abc.ABCMeta):
         The process is stopped by sending a SIGTERM, and then if that does not
         end the process after a brief wait (`wait_time`), a SIGKILL.
 
+        To do something while the process runs, such as showing its progress or
+        checking how much memory is in use, pass a function as `while_waiting`.
+        It is called a few times per second. If it raises an exception, the
+        process is stopped as described above, and the exception is raised
+        again for the processor to handle.
+
         :param command:  Command to run
         :param exception_message:  Message for the
         ProcessorInterruptedException that is raised if the worker is
@@ -258,6 +265,10 @@ class BasicWorker(threading.Thread, metaclass=abc.ABCMeta):
         :param int timeout:  Optional timeout, in seconds. 0 for no timeout.
         :param Iterable cleanup_paths:  Paths to delete before raising a
         WorkerInterruptedException. Will be deleted with shutil.rmtree.
+        :param Callable while_waiting:  Optional function, without arguments,
+        to call regularly while the process is running.
+        :param cwd:  Folder to run the command in. If not given, this is
+        whichever folder the backend is in at that moment.
         :raise WorkerInterruptedException:  When the command cannot or does not
         complete.
         :return:
@@ -275,6 +286,7 @@ class BasicWorker(threading.Thread, metaclass=abc.ABCMeta):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             start_new_session=True,
+            cwd=cwd,
         )
 
         start_time = time.time()
@@ -287,8 +299,18 @@ class BasicWorker(threading.Thread, metaclass=abc.ABCMeta):
             except subprocess.TimeoutExpired:
                 pass
 
-            if self.interrupted > self.INTERRUPT_NONE or (timeout and time.time() > start_time + timeout):
-                if self.interrupted == self.INTERRUPT_NONE:
+            stop_reason = None
+            if while_waiting:
+                try:
+                    while_waiting()
+                except Exception as e:
+                    stop_reason = e
+
+            if self.interrupted > self.INTERRUPT_NONE or stop_reason or (timeout and time.time() > start_time + timeout):
+                if self.interrupted == self.INTERRUPT_NONE and stop_reason:
+                    self.log.info(f"Worker of type {self.type} is stopping interruptable process {command[0]}: "
+                                  f"{stop_reason}")
+                elif self.interrupted == self.INTERRUPT_NONE:
                     self.log.info(f"Interruptable process {command[0]} for worker of type {self.type} timed out, "
                                   f"terminating")
                 else:
@@ -324,6 +346,8 @@ class BasicWorker(threading.Thread, metaclass=abc.ABCMeta):
                         for path in cleanup_paths:
                             shutil.rmtree(path, ignore_errors=True)
 
+                    if self.interrupted == self.INTERRUPT_NONE and stop_reason:
+                        raise stop_reason
                     raise WorkerInterruptedException(exception_message)
             
             time.sleep(0.1)

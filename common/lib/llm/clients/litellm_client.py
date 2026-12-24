@@ -57,7 +57,8 @@ class LiteLLMClient(LLMServerClient):
         return ["generate"] if mode in ("chat", "completion", "responses", "anthropic_messages") else []
 
     def embed(self, model_id: str, inputs: list, media: list | None = None, timeout: int = 300,
-              instruction: str | None = None, dimensions: int | None = None) -> list[list[float]]:
+              instruction: str | None = None, dimensions: int | None = None,
+              cut_long_texts: bool = False) -> list[list[float]]:
         """
         Embed texts via LiteLLM's OpenAI-compatible `/v1/embeddings` endpoint.
 
@@ -70,6 +71,8 @@ class LiteLLMClient(LLMServerClient):
         :param int timeout:  Request timeout in seconds.
         :param str instruction:  Not supported, since the request has no place for it.
         :param int dimensions:  Truncate vectors to this many dimensions.
+        :param bool cut_long_texts:  Not supported, since it works differently
+          for each kind of server behind LiteLLM.
         :returns list[list[float]]:  One vector per input, in input order.
         :raises LLMServerException
         """
@@ -82,6 +85,10 @@ class LiteLLMClient(LLMServerClient):
             raise LLMServerException(
                 "A separate prompt or instruction is not supported when embedding text. Add it to the text itself, in "
                 "the format the model expects.")
+
+        if cut_long_texts:
+            raise LLMServerException("Embedding only the beginning of long texts is not supported for LiteLLM "
+                                     "connections.")
 
         if not inputs:
             return []

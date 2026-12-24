@@ -3,8 +3,8 @@ Centralized HTTP client for communicating with an Ollama server.
 """
 import requests
 
-from common.lib.exceptions import LLMServerException
-from common.lib.llm.llm_client import LLMServerClient
+from common.lib.exceptions import LLMServerException, LLMServerUnavailableException
+from common.lib.llm.llm_client import LLMServerClient, get_request_error
 
 
 class OllamaClient(LLMServerClient):
@@ -127,8 +127,26 @@ class OllamaClient(LLMServerClient):
         # If we can't tell, assume the model generates.
         return tasks if tasks else ["generate"]
 
+    @classmethod
+    def can_embed_media(cls, model: dict, media_type: str) -> bool:
+        """
+        Check whether a model can embed images, video or audio.
+
+        Ollama does not accept video, so one frame of it is sent as an image.
+
+        :param dict model:  A single `llm.available_models` entry.
+        :param str media_type:  `"image"`, `"video"` or `"audio"`.
+        :return bool:  False if it cannot, True if it can or if it is not known.
+        """
+        supported = model.get("supported_media_types")
+        if not supported:
+            return True
+
+        return ("image" if media_type == "video" else media_type) in supported
+
     def embed(self, model_id: str, inputs: list, media: list | None = None, timeout: int = 300,
-              instruction: str | None = None, dimensions: int | None = None) -> list[list[float]]:
+              instruction: str | None = None, dimensions: int | None = None,
+              cut_long_texts: bool = False) -> list[list[float]]:
         """
         Embed inputs via Ollama's `/api/embed` endpoint.
 
@@ -150,6 +168,8 @@ class OllamaClient(LLMServerClient):
         :param str instruction:  Not supported, since Ollama has no separate field
           for it.
         :param int dimensions:  Truncate vectors to this many dimensions.
+        :param bool cut_long_texts:  Embed only the beginning of a text that is
+          too long for the model, instead of raising an exception.
         :returns list[list[float]]:  One vector per input, in input order.
         :raises LLMServerException
         """
@@ -168,7 +188,12 @@ class OllamaClient(LLMServerClient):
                 "Ollama does not support a separate prompt or instruction for embeddings. Leave it empty, or use a "
                 "model on an OpenAI-compatible server that supports this, such as vLLM.")
 
-        payload = {"model": model_id, "input": self.build_input(inputs, media)}
+        payload = {
+            "model": model_id,
+            "input": self.build_input(inputs, media),
+            # if not set, Ollama leaves out the end of a long text without saying so
+            "truncate": cut_long_texts
+        }
         if dimensions:
             payload["dimensions"] = dimensions
 
@@ -177,15 +202,17 @@ class OllamaClient(LLMServerClient):
                 f"{self.base_url}/api/embed",
                 headers=self._headers,
                 json=payload,
-                timeout=timeout,
+                # separate timeouts: embedding can take a while, but connecting to the server should be quick
+                timeout=(self.timeout, timeout),
             )
         except requests.RequestException as e:
-            raise LLMServerException(f"Could not reach Ollama server at {self.base_url}: {e}")
+            raise LLMServerUnavailableException(f"Could not reach Ollama server at {self.base_url}: {e}")
 
         if response.status_code != 200:
-            raise LLMServerException(
+            raise get_request_error(
+                response.status_code,
                 f"Ollama server returned status {response.status_code} while embedding with model "
-                f"'{model_id}': {response.text}")
+                f"'{model_id}': {response.text[:500]}")
 
         try:
             embeddings = response.json().get("embeddings")

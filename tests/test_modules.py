@@ -584,10 +584,10 @@ def test_datasources(logger, fourcat_modules, mock_job, mock_job_queue, mock_dat
 def test_validate_query_declarations(logger, fourcat_modules):
     """
     validate_query is always called on the class, never on an instance, so
-    any worker that defines its own must make it a @staticmethod. A plain
-    method happens to work when called on the class, but binds the query
-    dictionary to `self` as soon as it is called on an instance, so enforce
-    the decorator here.
+    any worker that defines its own must make it a @staticmethod, or a
+    @classmethod if it needs something from the class. A plain method happens
+    to work when called on the class, but binds the query dictionary to `self`
+    as soon as it is called on an instance, so enforce the decorator here.
     """
     import inspect
     from backend.lib.processor import BasicProcessor
@@ -599,12 +599,12 @@ def test_validate_query_declarations(logger, fourcat_modules):
             continue
 
         declaration = inspect.getattr_static(worker, "validate_query")
-        if not isinstance(declaration, staticmethod):
+        if not isinstance(declaration, (staticmethod, classmethod)):
             offenders.append(name)
 
     assert not offenders, (
-        "These workers define validate_query without @staticmethod; it is called on the "
-        f"class, so it must be a static method: {sorted(set(offenders))}"
+        "These workers define validate_query without @staticmethod or @classmethod; it is called "
+        f"on the class, so it must be one of these: {sorted(set(offenders))}"
     )
 
 

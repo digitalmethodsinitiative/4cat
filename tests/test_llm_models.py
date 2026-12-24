@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from common.lib.exceptions import LLMServerException
+from common.lib.exceptions import LLMRequestRefusedException, LLMServerException
 from common.lib.llm.clients.ollama_client import OllamaClient
 from common.lib.llm.llm_client import get_model_library, supports_task
 
@@ -193,6 +193,27 @@ def test_library_defaults_to_generative(config):
 def test_library_respects_enabled_models(config):
     for task in ("generate", "embed"):
         assert "disabled" not in get_model_library(config, task=task).get("Test Ollama", {})
+
+
+@pytest.mark.parametrize("server_type, reported, media_type, expected", [
+    ("ollama", ["text", "image"], "image", True),
+    ("ollama", ["text", "image"], "video", True),  # sent as one frame
+    ("ollama", ["text", "image"], "audio", False),
+    ("ollama", ["text"], "image", False),
+    ("ollama", [], "image", True),  # not known
+    ("openai-like", ["text"], "video", True),  # these servers do not report it
+    ("litellm", ["text", "image"], "image", False),
+    ("thirdparty", ["text", "image"], "image", False),
+])
+def test_media_a_model_can_embed(config, server_type, reported, media_type, expected):
+    config.settings["llm.servers"]["ollama-test"]["type"] = server_type
+    config.settings["llm.available_models"]["emb"]["supported_media_types"] = reported
+
+    from common.lib.llm.llm_client import get_available_models, resolve_model
+    assert ("emb" in get_available_models(config, "embed", {media_type})) is expected
+    assert (resolve_model(config, "emb", "embed", {media_type})[0] is not None) is expected
+    # for text it does not matter
+    assert "emb" in get_available_models(config, "embed")
 
 
 def test_task_chosen_by_admin_replaces_the_detected_one(config):
@@ -445,6 +466,59 @@ def test_text_embed_uses_the_standard_input_field(openai_client, monkeypatch):
     assert vectors == [[0.1, 0.2], [0.3, 0.4]]
 
 
+@pytest.mark.parametrize("cut", [False, True])
+def test_ollama_only_cuts_long_texts_if_asked_to(client, monkeypatch, cut):
+    sent = []
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        sent.append(json)
+        return FakeResponse(payload={"embeddings": [[0.1]]})
+
+    monkeypatch.setattr(client._session, "post", fake_post)
+    client.embed("m", ["one"], cut_long_texts=cut)
+    assert sent[0]["truncate"] is cut
+
+
+def cut_with_vllm(openai_client, monkeypatch, text, cut=True, longest=100):
+    """Embed a text on a fake vLLM server, for which each letter is a token."""
+    sent = []
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        if url == "http://gpu:8000/tokenize":
+            return FakeResponse(payload={"tokens": [ord(letter) for letter in json["prompt"]],
+                                         "max_model_len": longest})
+        if url == "http://gpu:8000/detokenize":
+            return FakeResponse(payload={"prompt": "".join(chr(token) for token in json["tokens"])})
+        sent.append(json)
+        return FakeResponse(payload={"data": [{"index": 0, "embedding": [0.1]}]})
+
+    monkeypatch.setattr(openai_client._session, "post", fake_post)
+    openai_client.embed("m", [text], cut_long_texts=cut)
+    return sent
+
+
+@pytest.mark.parametrize("text, cut, expected", [
+    # a bit shorter than the maximum, as the server adds a few tokens
+    ("a" * 50 + "b" * 100, True, "a" * 50 + "b" * 34),
+    ("short", True, "short"),
+    # only cut if asked to
+    ("a" * 150, False, "a" * 150),
+    # half a character at the end is left out
+    ("a" * 83 + "\ufffd" + "b" * 50, True, "a" * 83),
+])
+def test_vllm_gets_the_beginning_of_a_long_text(openai_client, monkeypatch, text, cut, expected):
+    """vLLM's own way of cutting makes the embedding meaningless, so that is not used."""
+    assert cut_with_vllm(openai_client, monkeypatch, text, cut) == [{"model": "m", "input": [expected]}]
+
+
+def test_a_server_that_cannot_cut_texts_refuses(openai_client, monkeypatch):
+    """E.g. LM Studio. The item is then left out, and the run continues."""
+    monkeypatch.setattr(openai_client._session, "post",
+                        lambda *args, **kwargs: FakeResponse(status_code=404, payload={}))
+    with pytest.raises(LLMRequestRefusedException, match="cannot cut"):
+        openai_client.embed("m", ["one"], cut_long_texts=True)
+
+
 def test_media_embed_uses_messages_with_a_video_part(openai_client, monkeypatch):
     sent = {}
 
@@ -616,7 +690,8 @@ def test_litellm_embeds_text(litellm_client, monkeypatch):
     assert sent["body"] == {"model": "my-embedder", "input": ["one", "two"], "dimensions": 1}
 
 
-@pytest.mark.parametrize("unsupported", [{"media": [{"type": "image", "data": "IMG"}]}, {"instruction": "Find topics"}])
+@pytest.mark.parametrize("unsupported", [{"media": [{"type": "image", "data": "IMG"}]}, {"instruction": "Find topics"},
+                                         {"cut_long_texts": True}])
 def test_litellm_refuses_what_it_cannot_embed(litellm_client, monkeypatch, unsupported):
     """Embedding only the text would give a result that looks fine but is not what was asked for."""
     monkeypatch.setattr(litellm_client._session, "post", lambda *args, **kwargs: pytest.fail("should not be sent"))
