@@ -599,10 +599,11 @@ class EmbeddingStreams(EmbeddingMap):
                 labels, self.window_ticks(times, unit), extent, halves, trend, marked, atlas, colours, sizing))
 
         point_count = len(point_records)
-        self.dataset.update_status(f"Plotted {point_count:,} points", is_final=True)
+        status = f"Plotted {point_count:,} points"
         if warnings:
-            self.dataset.finish_with_warning(point_count, " ".join(warnings))
+            self.dataset.finish_with_warning(point_count, f"{status}. {' '.join(warnings)}")
         else:
+            self.dataset.update_status(status, is_final=True)
             self.dataset.finish(point_count)
 
     @staticmethod

@@ -364,6 +364,7 @@ class FakeDataset:
         self.key = name
         self._finished, self._parent, self._children = finished, parent, list(children)
         self.error, self.warning, self.logs, self.statuses = None, None, [], []
+        self.has_final_status = False
 
     def get_results_path(self):
         return self.path
@@ -409,6 +410,7 @@ class FakeDataset:
 
     def update_status(self, message, is_final=False):
         self.statuses.append(message)
+        self.has_final_status = self.has_final_status or is_final
 
     def update_progress(self, progress):
         pass
@@ -424,6 +426,7 @@ class FakeDataset:
 
     def finish_with_warning(self, rows, warning):
         # the warning is what a caller wanted said, so keep it readable
+        assert not self.has_final_status, "nobody sees this warning: a dataset keeps its first final status"
         self.num_rows, self.error, self.warning = rows, None, warning
 
 
@@ -2473,7 +2476,9 @@ def test_posts_without_a_count_are_left_out_unless_asked_for(tmp_path):
         assert [label.split("\n")[0] for label in payload["labels"]] == ["t0", "t2", "t4"], name
         assert "views: 1,000,000" in payload["labels"][2], name
         assert "guessed" not in payload, name
-        assert output.warning == "2 items had no value for 'views' and were left out.", name
+        # says how many are shown and why the others are not
+        assert "ed 3 " in output.warning, name
+        assert output.warning.endswith(". 2 items had no value for 'views' and were left out."), name
         assert output.num_rows == 3, name
 
     for name, (output, payload) in run_sized_plots(tmp_path, counts, size_missing="median").items():
@@ -2516,7 +2521,7 @@ def test_3d_reductions_leave_out_posts_without_a_count(tmp_path):
     output = plot_3d(tmp_path, records, 3, top_items=top, size_column="views").dataset
     assert [label.split("\n") for label in read_payload(output.path)["labels"]] == [
         ["t0", "views: 10"], ["t2", "views: 1,000"], ["t3", "views: 100"]]
-    assert output.warning == "1 items had no value for 'views' and were left out."
+    assert output.warning == "Plotted 3 points. 1 items had no value for 'views' and were left out."
 
     output = plot_3d(tmp_path, records, 3, top_items=top, size_column="views", size_missing="median").dataset
     assert read_payload(output.path)["guessed"] == [0, 1, 0, 0]
@@ -2613,13 +2618,9 @@ def run_streams(tmp_path, items, top, source_type="cluster-embeddings", source_p
     """Run the streams plot; return the processor and its payload (or None on error)."""
     from processors.visualisation.embedding_streams import EmbeddingStreams
 
-    class Output(FakeDataset):
-        def finish_with_warning(self, rows, warning):
-            self.num_rows, self.warning = rows, warning
-
     processor = EmbeddingStreams.__new__(EmbeddingStreams)
-    processor.dataset = Output(tmp_path, name="streams")
-    processor.dataset.path, processor.dataset.warning = tmp_path / "streams.html", None
+    processor.dataset = FakeDataset(tmp_path, name="streams")
+    processor.dataset.path = tmp_path / "streams.html"
     processor.source_dataset = TopSource(items, parameters=source_parameters, top=Source(top))
     processor.source_dataset.type = source_type
     processor.interrupted, processor.config, processor.log = False, None, None
@@ -2775,7 +2776,7 @@ def test_posts_without_a_value_to_split_by_are_left_out(tmp_path):
     # an empty value does count as 'no'
     assert [point[2] for point in payload["points"]] == [1, -1, 1, -1]
     assert payload["halves"] == {"top": "verified: yes", "bottom": "verified: no"}
-    assert processor.dataset.warning == "2 posts had no value for 'verified' and were left out."
+    assert processor.dataset.warning == "Plotted 4 points. 2 posts had no value for 'verified' and were left out."
 
     # the others stay at the same distance
     _, everything = split_with_missing_values(tmp_path, values, split_missing="row")

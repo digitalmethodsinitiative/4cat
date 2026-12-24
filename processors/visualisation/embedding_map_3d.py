@@ -183,10 +183,11 @@ class EmbeddingMap3D(EmbeddingMap):
         with self.dataset.get_results_path().open("w", encoding="utf-8") as outfile:
             outfile.write(self.get_html_3d(points, labels, axis, atlas, colours, sizing))
 
-        self.dataset.update_status(f"Plotted {point_count:,} points", is_final=True)
+        status = f"Plotted {point_count:,} points"
         if warnings:
-            self.dataset.finish_with_warning(point_count, " ".join(warnings))
+            self.dataset.finish_with_warning(point_count, f"{status}. {' '.join(warnings)}")
         else:
+            self.dataset.update_status(status, is_final=True)
             self.dataset.finish(point_count)
 
     @staticmethod

@@ -230,7 +230,6 @@ class MediaSprite(BasicProcessor):
         if unreadable:
             status += f", skipped {unreadable:,} unreadable files"
         if collisions:
-            self.dataset.update_status(status, is_final=True)
             self.dataset.finish_with_warning(
                 len(index), f"{status}. {collisions:,} pictures had duplicate names and were left out.")
             return

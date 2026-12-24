@@ -831,10 +831,11 @@ class EmbeddingMap(BasicProcessor):
         with self.dataset.get_results_path().open("w", encoding="utf-8") as outfile:
             outfile.write(self.get_html(np.asarray(coordinates, dtype=np.float64), labels, atlas, colours, sizing))
 
-        self.dataset.update_status(f"Mapped {point_count:,} items", is_final=True)
+        status = f"Mapped {point_count:,} items"
         if sizing and sizing["warnings"]:
-            self.dataset.finish_with_warning(point_count, " ".join(sizing["warnings"]))
+            self.dataset.finish_with_warning(point_count, f"{status}. {' '.join(sizing['warnings'])}")
         else:
+            self.dataset.update_status(status, is_final=True)
             self.dataset.finish(point_count)
 
     def load_sprite(self, filenames: list) -> dict | None:
