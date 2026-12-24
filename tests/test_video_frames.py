@@ -14,6 +14,7 @@ from packaging import version
 
 from backend.lib.processor import BasicProcessor
 from common.lib.helpers import fold_filename
+from processors.visualisation.media_thumbnails import MediaThumbnails
 from processors.visualisation.video_frames import VideoFrames
 from processors.visualisation.video_scene_frames import VideoSceneFrames
 
@@ -560,16 +561,16 @@ def test_the_frame_size_option_comes_before_the_output_file(tmp_path, monkeypatc
     assert "-s" in command[:-1], f"the frame size should come before the output file: {command}"
 
 
-@pytest.mark.parametrize("frames", [VideoFrames, VideoSceneFrames])
-def test_frames_are_only_offered_to_processors_that_can_open_them(frames):
-    """Frames are images in folders, and some image processors cannot find files in folders"""
+@pytest.mark.parametrize("images", [VideoFrames, VideoSceneFrames, MediaThumbnails])
+def test_images_in_folders_are_only_offered_to_processors_that_can_open_them(images):
+    """Frames and thumbnails are images in folders, and some image processors cannot find files in folders"""
     def is_offered(module_name, class_name):
         processor = getattr(importlib.import_module(f"processors.{module_name}"), class_name)
         # every setting is on, so that only the type of dataset matters
-        return processor.is_compatible_with(frames, config=SimpleNamespace(get=lambda *args, **kwargs: True))
+        return processor.is_compatible_with(images, config=SimpleNamespace(get=lambda *args, **kwargs: True))
 
     assert is_offered("conversion.hash_images", "ImageHasher")
-    assert is_offered("visualisation.media_thumbnails", "MediaThumbnails")
+    assert is_offered("filtering.unique_images", "UniqueImageFilter")
 
     assert not is_offered("machine_learning.blip2_image_caption", "CategorizeImagesCLIP")
     assert not is_offered("machine_learning.clip_categorize_images", "CategorizeImagesCLIP")
