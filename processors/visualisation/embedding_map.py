@@ -12,6 +12,7 @@ from dateutil import parser as dateutil_parser
 from backend.lib.processor import BasicProcessor
 from common.lib.dataset import DataSet
 from common.lib.exceptions import DataSetException, ProcessorInterruptedException
+from common.lib.item_mapping import MissingMappedField
 from common.lib.user_input import UserInput
 from processors.visualisation.media_sprite import MediaSprite
 
@@ -284,7 +285,7 @@ class EmbeddingMap(BasicProcessor):
                 "options": {"": "Nothing (all the same size)", **{column: column for column in columns}},
                 "default": "",
                 "tooltip": "A column of the original dataset with numbers, such as views or likes, to scale each dot "
-                           "or thumbnail by. Values that are not numbers count as the median.",
+                           "or thumbnail by.",
             },
             "size_scale": {
                 "type": UserInput.OPTION_CHOICE,
@@ -293,6 +294,16 @@ class EmbeddingMap(BasicProcessor):
                 "default": "log",
                 "tooltip": "Counts like views are often skewed. A logarithmic scale can help to make differences "
                            "between 'normal' counts visible.",
+                "requires": "size_column",
+            },
+            "size_missing": {
+                "type": UserInput.OPTION_CHOICE,
+                "help": "Posts without a value",
+                "options": {"leave_out": "Leave them out", "median": "Show them at the median size, marked"},
+                "default": "leave_out",
+                "tooltip": "What to do with posts whose 'Size by' value is missing or not a number. At the median "
+                           "size they are marked with an open dot, or a dashed border around the thumbnail. A media "
+                           "file used in several posts has no value only if none of these posts has one.",
                 "requires": "size_column",
             },
         }
@@ -322,15 +333,88 @@ class EmbeddingMap(BasicProcessor):
         spread = (values - low) / (high - low) if high > low else np.full(len(values), 0.5)
         return [round(float(SIZE_RANGE[0] + share * (SIZE_RANGE[1] - SIZE_RANGE[0])), 3) for share in spread]
 
-    def get_sizes(self, records: list) -> list | None:
+    @staticmethod
+    def pick(indices: list, *lists) -> list:
         """
-        Get a size factor per record from the 'Size by' column.
+        Take the same items out of several lists.
+
+        :param list indices:  Positions of the items to take
+        :param lists:  Lists to take them from
+        :return list:  A shorter list for each of the lists
+        """
+        return [[values[index] for index in indices] for values in lists]
+
+    def choose_sizes(self, raw_values: list) -> dict | None:
+        """
+        Decide per point how large it is, and what happens if it has no value.
+
+        :param list raw_values:  Value of the 'Size by' column per point, or
+          `None` if there is no value
+        :return dict|None:  `None` if no value is a number, so there is nothing
+          to size by. Otherwise a dictionary with `keep`, the positions of the
+          points to show, and for each of those points `sizes`, its size factor,
+          `guessed`, whether that is only the median, and `notes`, its value as
+          a line of hover text. `warnings` says how many points are left out
+        """
+        column = self.parameters.get("size_column")
+        numbers = [self.to_number(value) for value in raw_values]
+        without_value = numbers.count(None)
+        if without_value == len(numbers):
+            self.dataset.log(f"Not sizing by '{column}': it holds no numbers.")
+            return None
+
+        warnings = []
+        keep = list(range(len(numbers)))
+        if without_value and self.parameters.get("size_missing", "leave_out") == "median":
+            self.dataset.log(f"{without_value:,} items had no value for '{column}' and are shown at the median size.")
+        elif without_value:
+            keep = [index for index in keep if numbers[index] is not None]
+            numbers = [numbers[index] for index in keep]
+            warnings.append(f"{without_value:,} items had no value for '{column}' and were left out.")
+
+        return {
+            "keep": keep,
+            "sizes": self.size_factors(numbers, self.parameters.get("size_scale", "log")),
+            "guessed": [number is None for number in numbers],
+            "notes": [f"{column}: {self.format_number(number)}" for number in numbers],
+            "warnings": warnings,
+        }
+
+    @staticmethod
+    def format_number(number: float | None) -> str:
+        """
+        Write a number for the hover text.
+
+        :param float|None number:  Number, or `None` for no value
+        :return str:  For example '1,234', '0.5' or 'no value'
+        """
+        if number is None:
+            return "no value"
+
+        return f"{int(number):,}" if number.is_integer() else f"{number:,}"
+
+    def get_too_few_error(self, sizing: dict | None) -> str | None:
+        """
+        Check if leaving out posts without a value leaves enough to plot.
+
+        :param dict|None sizing:  Sizes from `choose_sizes()`
+        :return str|None:  Error message, or `None` if there are enough points
+        """
+        if not sizing or not sizing["warnings"] or len(sizing["keep"]) >= 3:
+            return None
+
+        return (f"Only {len(sizing['keep']):,} items have a value for '{self.parameters.get('size_column')}', and a "
+                f"plot needs at least 3. Size by another column, or show posts without a value at the median size.")
+
+    def get_sizes(self, records: list) -> dict | None:
+        """
+        Get the size of each record from the 'Size by' column.
 
         A media file posted more than once takes the largest value among its
         posts, so 'this file once went viral' stays visible.
 
         :param list records:  Records with `id` and, for media, `post_ids`
-        :return list|None:  Size factor per record, or `None` if not sizing
+        :return dict|None:  Sizes from `choose_sizes()`, or `None` if not sizing
         """
         column = self.parameters.get("size_column")
         if not column:
@@ -342,15 +426,19 @@ class EmbeddingMap(BasicProcessor):
 
         values = self.read_column(column, {post_id for record in records for post_id in record["post_ids"]})
         largest = []
+        value_counts = []
         for record in records:
             numbers = [self.to_number(values[post_id]) for post_id in record["post_ids"] if post_id in values]
             numbers = [number for number in numbers if number is not None]
             largest.append(max(numbers) if numbers else None)
+            value_counts.append(len(numbers))
 
-        sizes = self.size_factors(largest, self.parameters.get("size_scale", "log"))
-        if sizes is None:
-            self.dataset.log(f"Not sizing by '{column}': it holds no numbers.")
-        return sizes
+        sizing = self.choose_sizes(largest)
+        if sizing:
+            value_counts = self.pick(sizing["keep"], value_counts)[0]
+            sizing["notes"] = [f"{note} (highest of {count:,} posts)" if count > 1 else note
+                               for note, count in zip(sizing["notes"], value_counts)]
+        return sizing
 
     @staticmethod
     def get_post_ids(record: dict) -> list:
@@ -414,7 +502,8 @@ class EmbeddingMap(BasicProcessor):
 
         :param list columns:  Columns to read; empty names are skipped
         :param set wanted:  IDs of the posts to read them for
-        :return dict:  `{post id: {column: value}}`, leaving out empty values
+        :return dict:  `{post id: {column: value}}`, leaving out empty and
+          missing values
         """
         columns = [column for column in dict.fromkeys(columns) if column]
         rows = {}
@@ -423,7 +512,10 @@ class EmbeddingMap(BasicProcessor):
 
         self.dataset.update_status(f"Reading {', '.join(repr(column) for column in columns)} from the original "
                                    f"dataset")
-        for item in self.source_dataset.top_parent().iterate_items(self):
+        # keep missing values recognisable: they would otherwise be filled in with
+        # a default such as -1, which looks like a real number here
+        map_missing = {column: "keep" for column in columns}
+        for item in self.source_dataset.top_parent().iterate_items(self, map_missing=map_missing):
             if self.interrupted:
                 raise ProcessorInterruptedException("Interrupted while reading the original dataset")
 
@@ -431,8 +523,10 @@ class EmbeddingMap(BasicProcessor):
             if post_id not in wanted or post_id in rows:
                 continue
 
-            rows[post_id] = {column: item.get(column) for column in columns
-                             if item.get(column) is not None and str(item.get(column)).strip() != ""}
+            values = {column: item.get(column) for column in columns}
+            rows[post_id] = {column: value for column, value in values.items()
+                             if value is not None and not isinstance(value, MissingMappedField)
+                             and str(value).strip() != ""}
             if len(rows) == len(wanted):
                 break
 
@@ -713,6 +807,17 @@ class EmbeddingMap(BasicProcessor):
                                            f"need at least 3).")
             return
 
+        sizing = self.get_sizes(records)
+        error = self.get_too_few_error(sizing)
+        if error:
+            self.dataset.finish_with_error(error)
+            return
+        if sizing:
+            coordinates, labels, filenames, clusters = self.pick(sizing["keep"], coordinates, labels, filenames,
+                                                                 clusters)
+            labels = [f"{label}\n{note}" for label, note in zip(labels, sizing["notes"])]
+            point_count = len(coordinates)
+
         atlas = self.load_sprite(filenames) if any(filenames) else None
 
         colours = None
@@ -720,14 +825,15 @@ class EmbeddingMap(BasicProcessor):
             colours = self.cluster_colours(clusters)
             labels = [f"{label}\n{self.cluster_label(cluster)}" for label, cluster in zip(labels, clusters)]
 
-        sizes = self.get_sizes(records)
-
         self.dataset.update_status("Rendering map")
         with self.dataset.get_results_path().open("w", encoding="utf-8") as outfile:
-            outfile.write(self.get_html(np.asarray(coordinates, dtype=np.float64), labels, atlas, colours, sizes))
+            outfile.write(self.get_html(np.asarray(coordinates, dtype=np.float64), labels, atlas, colours, sizing))
 
         self.dataset.update_status(f"Mapped {point_count:,} items", is_final=True)
-        self.dataset.finish(point_count)
+        if sizing and sizing["warnings"]:
+            self.dataset.finish_with_warning(point_count, " ".join(sizing["warnings"]))
+        else:
+            self.dataset.finish(point_count)
 
     def load_sprite(self, filenames: list) -> dict | None:
         """
@@ -819,6 +925,24 @@ class EmbeddingMap(BasicProcessor):
                 f"dots instead. The sprite sheet may be too large for it. Run 'Generate sprite sheet' again with tiles "
                 f"smaller than {atlas['tile']} pixels to see them.</strong>")
 
+    def describe_sizes(self, sizing: dict | None) -> dict:
+        """
+        Collect what the page needs to draw the sizes.
+
+        :param dict|None sizing:  Sizes from `choose_sizes()`
+        :return dict:  `sizes` per point. If some of those are only the median,
+          also `guessed` per point and `guessed_label` for the legend
+        """
+        if not sizing:
+            return {"sizes": None}
+
+        data = {"sizes": sizing["sizes"]}
+        if any(sizing["guessed"]):
+            data["guessed"] = [int(guessed) for guessed in sizing["guessed"]]
+            data["guessed_label"] = (f"No value for {self.parameters.get('size_column')}, size is the median "
+                                     f"({sum(sizing['guessed']):,})")
+        return data
+
     @staticmethod
     def encode_payload(data: dict, atlas: dict | None = None) -> str:
         """
@@ -845,7 +969,7 @@ class EmbeddingMap(BasicProcessor):
         return payload.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
     def get_html(self, coordinates, labels, atlas: dict | None = None, colours: dict | None = None,
-                 sizes: list | None = None) -> str:
+                 sizing: dict | None = None) -> str:
         """
         Build the self-contained HTML page.
 
@@ -864,8 +988,8 @@ class EmbeddingMap(BasicProcessor):
           plain dots
         :param dict colours:  Cluster colours from `cluster_colours()`, or
           `None` to draw every point alike
-        :param list sizes:  Size factor per point from `size_factors()`, or
-          `None` to draw every point the same size
+        :param dict sizing:  Sizes from `choose_sizes()`, or `None` to draw every
+          point the same size
         :return str:  HTML
         """
         # normalise to 0-1 so the client only deals with its own viewport
@@ -875,7 +999,8 @@ class EmbeddingMap(BasicProcessor):
 
         points = [[round(float(x), 5), round(float(y), 5)] for x, y in normalised]
 
-        payload = self.encode_payload({"points": points, "labels": labels, "sizes": sizes, **(colours or {})}, atlas)
+        payload = self.encode_payload({"points": points, "labels": labels, **self.describe_sizes(sizing),
+                                       **(colours or {})}, atlas)
 
         container = f"embedding-map-{self.dataset.key}"
         algorithm = self.source_dataset.parameters.get("algorithm", "umap")
@@ -885,7 +1010,7 @@ class EmbeddingMap(BasicProcessor):
             subtitle += f" &middot; {drawn:,} thumbnails"
         if colours:
             subtitle += " &middot; coloured by cluster"
-        if sizes:
+        if sizing:
             subtitle += " &middot; sized by " + self.escape(self.parameters.get("size_column"))
 
         interaction = "scroll to zoom, drag to pan"
@@ -893,8 +1018,68 @@ class EmbeddingMap(BasicProcessor):
             interaction += ", click to open the media"
 
         return HTML_TEMPLATE % {"container": container, "payload": payload, "subtitle": subtitle,
-                                "interaction": interaction, "notice": self.thumbnails_notice(atlas)}
+                                "interaction": interaction, "notice": self.thumbnails_notice(atlas),
+                                "marks": MARKS_SCRIPT}
 
+
+# Page code that all embedding plots use to draw dots and thumbnail borders, and
+# to mark the points whose size is only the median
+MARKS_SCRIPT = """
+    // 1 for each point without a value to size by, which gets the median size
+    var guessed = data.guessed || [];
+
+    // a dot in the current colour, left open if its size is a guess
+    function drawDot(i, x, y, radius) {
+        ctx.beginPath(); ctx.arc(x, y, radius, 0, 6.2832);
+        if (!guessed[i]) { ctx.fill(); return; }
+
+        var fill = ctx.fillStyle;
+        ctx.fillStyle = "#fbfbfc"; ctx.fill(); ctx.fillStyle = fill;
+        // the same colour, without its transparency
+        ctx.strokeStyle = fill.replace(/, *[0-9.]+\\)$/, ", 1)"); ctx.lineWidth = 1.6; ctx.stroke();
+    }
+
+    // a thumbnail's border: in the colour of its cluster, or none for items in
+    // no cluster (the last palette entry). Dashed if its size is a guess
+    function drawBorder(i, x, y, drawn) {
+        var clustered = data.colour && data.colour[i] < data.palette.length - 1;
+        if (!clustered && !guessed[i]) return;
+
+        ctx.lineWidth = 2;
+        if (guessed[i]) {
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = "#fff"; ctx.strokeRect(x - drawn / 2, y - drawn / 2, drawn, drawn);
+            ctx.setLineDash([5, 4]);
+        }
+        ctx.strokeStyle = clustered ? data.palette[data.colour[i]].slice(0, 7) : "#1c1c20";
+        ctx.strokeRect(x - drawn / 2, y - drawn / 2, drawn, drawn);
+        ctx.setLineDash([]);
+    }
+
+    // explain the open dots or dashed borders in the legend
+    var guessedSwatch = document.createElement("span");
+    function styleGuessedSwatch() {
+        // dashes need a slightly larger square to be visible
+        guessedSwatch.style.cssText = "box-sizing: border-box; " + (tiles
+            ? "width: 13px; height: 13px; margin: 0 -2px; border: 1.5px dashed #55555c; border-radius: 0;"
+            : "border: 1.6px solid #55555c;");
+    }
+    function addGuessedToLegend() {
+        if (!data.guessed_label) return;
+        var legend = root.querySelector(".em-legend"), key = document.createElement("div");
+        key.className = "em-key"; guessedSwatch.className = "em-swatch";
+        styleGuessedSwatch();
+        key.appendChild(guessedSwatch); key.appendChild(document.createTextNode(data.guessed_label));
+        legend.appendChild(key); legend.hidden = false;
+    }
+
+    // some browsers cannot show a very large sprite sheet: say so, and use dots
+    function useDots() {
+        tiles = null;
+        root.querySelector("[data-no-thumbnails]").hidden = false;
+        styleGuessedSwatch();
+    }
+"""
 
 HTML_TEMPLATE = """<meta charset="utf-8">
 <div id="%(container)s" class="embedding-map">
@@ -938,18 +1123,13 @@ HTML_TEMPLATE = """<meta charset="utf-8">
         if (!files || !linkBase || i < 0 || !files[i]) return "";
         return linkBase + encodeURIComponent(files[i]);
     }
-    var atlas = null;
+%(marks)s    var atlas = null;
     if (data.atlas) {
         atlas = new Image();
         // one decode for every thumbnail; redraw once it is ready
         atlas.onload = function () { draw(); };
         atlas.src = data.atlas;
-        // some browsers cannot show a very large sheet: say so, and use dots
-        atlas.decode().catch(function () {
-            tiles = null;
-            root.querySelector("[data-no-thumbnails]").hidden = false;
-            draw();
-        });
+        atlas.decode().catch(function () { useDots(); draw(); });
     }
     var canvas = root.querySelector("canvas"), ctx = canvas.getContext("2d");
     var tip = root.querySelector(".em-tip");
@@ -981,18 +1161,13 @@ HTML_TEMPLATE = """<meta charset="utf-8">
     function drawTile(i, xy, drawn) {
         var tile = tiles[i];
         if (tile < 0 || !atlas || !atlas.complete) {
-            ctx.beginPath(); ctx.arc(xy[0], xy[1], RADIUS * sizeOf(i), 0, 6.2832); ctx.fill();
+            drawDot(i, xy[0], xy[1], RADIUS * sizeOf(i));
             return;
         }
         var sx = (tile %% atlasCols) * tileSize, sy = Math.floor(tile / atlasCols) * tileSize;
         ctx.drawImage(atlas, sx, sy, tileSize, tileSize,
                       xy[0] - drawn / 2, xy[1] - drawn / 2, drawn, drawn);
-        // outline the thumbnail in its cluster's colour; items in no cluster
-        // (the last palette entry) get none
-        if (colour && colour[i] < palette.length - 1) {
-            ctx.strokeStyle = palette[colour[i]].slice(0, 7); ctx.lineWidth = 2;
-            ctx.strokeRect(xy[0] - drawn / 2, xy[1] - drawn / 2, drawn, drawn);
-        }
+        drawBorder(i, xy[0], xy[1], drawn);
     }
 
     function draw() {
@@ -1011,7 +1186,7 @@ HTML_TEMPLATE = """<meta charset="utf-8">
                 if (xy[0] < -margin || xy[0] > width + margin || xy[1] < -margin || xy[1] > height + margin) continue;
                 if (colour && colour[i] !== fill) { fill = colour[i]; ctx.fillStyle = palette[fill]; }
                 if (tiles) drawTile(i, xy, drawn * sizeOf(i));
-                else { ctx.beginPath(); ctx.arc(xy[0], xy[1], RADIUS * sizeOf(i), 0, 6.2832); ctx.fill(); }
+                else drawDot(i, xy[0], xy[1], RADIUS * sizeOf(i));
             }
         }
 
@@ -1128,6 +1303,7 @@ HTML_TEMPLATE = """<meta charset="utf-8">
         legend.hidden = false;
     }
 
+    addGuessedToLegend();
     window.addEventListener("resize", resize);
     resize();
 })();

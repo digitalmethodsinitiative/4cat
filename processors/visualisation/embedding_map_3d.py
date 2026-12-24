@@ -7,7 +7,7 @@ import numpy as np
 from common.lib.dataset import DataSet
 from common.lib.exceptions import ProcessorInterruptedException
 from common.lib.user_input import UserInput
-from processors.visualisation.embedding_map import EmbeddingMap
+from processors.visualisation.embedding_map import MARKS_SCRIPT, EmbeddingMap
 
 __author__ = "Sal Hagen"
 __credits__ = ["Sal Hagen"]
@@ -142,17 +142,27 @@ class EmbeddingMap3D(EmbeddingMap):
         axis = None
         warnings = []
         if dimensions == 3:
+            sizing = self.get_sizes(records)
+            error = self.get_too_few_error(sizing)
+            if error:
+                self.dataset.finish_with_error(error)
+                return
+            if sizing:
+                records = self.pick(sizing["keep"], records)[0]
+                warnings = sizing["warnings"]
+
             coordinates = np.asarray([record["coordinates"] for record in records], dtype=np.float64)
             points = self.normalise_3d(coordinates) if records else []
             labels = [record["label"] for record in records]
+            if sizing:
+                labels = [f"{label}\n{note}" for label, note in zip(labels, sizing["notes"])]
             filenames = [str(record.get("filename", "") or "") for record in records]
             clusters = [record.get("cluster") for record in records]
-            sizes = self.get_sizes(records)
         else:
             result = self.lift_to_3d(records)
             if result is None:
                 return
-            points, labels, filenames, clusters, sizes, axis, warnings = result
+            points, labels, filenames, clusters, sizing, axis, warnings = result
 
         point_count = len(points)
         if point_count < 3:
@@ -171,7 +181,7 @@ class EmbeddingMap3D(EmbeddingMap):
 
         self.dataset.update_status("Rendering plot")
         with self.dataset.get_results_path().open("w", encoding="utf-8") as outfile:
-            outfile.write(self.get_html_3d(points, labels, axis, atlas, colours, sizes))
+            outfile.write(self.get_html_3d(points, labels, axis, atlas, colours, sizing))
 
         self.dataset.update_status(f"Plotted {point_count:,} points", is_final=True)
         if warnings:
@@ -205,7 +215,7 @@ class EmbeddingMap3D(EmbeddingMap):
         one point per post, so a file posted repeatedly shows as a column.
 
         :param list records:  Reduced embedding records
-        :return tuple|None:  `(points, labels, filenames, clusters, sizes,
+        :return tuple|None:  `(points, labels, filenames, clusters, sizing,
           axis, warnings)`, or `None` after finishing the dataset with an error
         """
         column = self.parameters.get("axis_column") or "timestamp"
@@ -237,6 +247,15 @@ class EmbeddingMap3D(EmbeddingMap):
                 raw_values.append(row[column])
                 raw_sizes.append(row.get(size_column))
 
+        # one point per post here, so each point is sized by its own post
+        sizing = self.choose_sizes(raw_sizes) if size_column else None
+        error = self.get_too_few_error(sizing)
+        if error:
+            self.dataset.finish_with_error(error)
+            return None
+        if sizing:
+            placed, raw_values = self.pick(sizing["keep"], placed, raw_values)
+
         axis = self.build_axis(raw_values, spacing, column)
 
         # x and y are stretched to the unit square as on the 2D map, so that
@@ -249,15 +268,10 @@ class EmbeddingMap3D(EmbeddingMap):
         points = [[round(float(x), 5), round(float(y), 5), round(height, 5)]
                   for (x, y), height in zip(flat, axis["positions"])]
         labels = [f"{record['label']}\n{column}: {self.shorten(raw)}" for record, raw in zip(placed, raw_values)]
+        if sizing and size_column != column:
+            labels = [f"{label}\n{note}" for label, note in zip(labels, sizing["notes"])]
         filenames = [str(record.get("filename", "") or "") for record in placed]
         clusters = [record.get("cluster") for record in placed]
-
-        # one point per post here, so each point is sized by its own post
-        sizes = None
-        if size_column:
-            sizes = self.size_factors(raw_sizes, self.parameters.get("size_scale", "log"))
-            if sizes is None:
-                self.dataset.log(f"Not sizing by '{size_column}': it holds no numbers.")
 
         warnings = []
         if unlinked:
@@ -265,15 +279,17 @@ class EmbeddingMap3D(EmbeddingMap):
                             f"out.")
         if missing:
             warnings.append(f"{missing:,} items had no value for '{column}' and were left out.")
+        if sizing:
+            warnings.extend(sizing["warnings"])
         if axis["fallback"]:
             warnings.append(f"'{column}' holds text, so it is spaced evenly in sort order rather than by value.")
         for warning in warnings:
             self.dataset.log(warning)
 
-        return points, labels, filenames, clusters, sizes, {"title": column, "ticks": axis["ticks"]}, warnings
+        return points, labels, filenames, clusters, sizing, {"title": column, "ticks": axis["ticks"]}, warnings
 
     def get_html_3d(self, points: list, labels: list, axis: dict | None, atlas: dict | None = None,
-                    colours: dict | None = None, sizes: list | None = None) -> str:
+                    colours: dict | None = None, sizing: dict | None = None) -> str:
         """
         Build the self-contained HTML page.
 
@@ -289,12 +305,12 @@ class EmbeddingMap3D(EmbeddingMap):
           plain dots
         :param dict colours:  Cluster colours from `cluster_colours()`, or
           `None` to colour by height (or not at all, for a 3D reduction)
-        :param list sizes:  Size factor per point from `size_factors()`, or
-          `None` to draw every point the same size
+        :param dict sizing:  Sizes from `choose_sizes()`, or `None` to draw every
+          point the same size
         :return str:  HTML
         """
-        payload = self.encode_payload({"points": points, "labels": labels, "axis": axis, "sizes": sizes,
-                                       **(colours or {})}, atlas)
+        payload = self.encode_payload({"points": points, "labels": labels, "axis": axis,
+                                       **self.describe_sizes(sizing), **(colours or {})}, atlas)
 
         container = f"embedding-map-3d-{self.dataset.key}"
         algorithm = self.source_dataset.parameters.get("algorithm", "umap").upper()
@@ -307,11 +323,11 @@ class EmbeddingMap3D(EmbeddingMap):
             subtitle += f" &middot; {drawn:,} thumbnails"
         if colours:
             subtitle += " &middot; coloured by cluster"
-        if sizes:
+        if sizing:
             subtitle += " &middot; sized by " + self.escape(self.parameters.get("size_column"))
 
         return HTML_TEMPLATE_3D % {"container": container, "payload": payload, "subtitle": subtitle,
-                                   "notice": self.thumbnails_notice(atlas)}
+                                   "notice": self.thumbnails_notice(atlas), "marks": MARKS_SCRIPT}
 
 
 HTML_TEMPLATE_3D = """<meta charset="utf-8">
@@ -363,17 +379,12 @@ HTML_TEMPLATE_3D = """<meta charset="utf-8">
         if (!files || !linkBase || i < 0 || !files[i]) return "";
         return linkBase + encodeURIComponent(files[i]);
     }
-    var atlas = null;
+%(marks)s    var atlas = null;
     if (data.atlas) {
         atlas = new Image();
         atlas.onload = function () { requestDraw(); };
         atlas.src = data.atlas;
-        // some browsers cannot show a very large sheet: say so, and use dots
-        atlas.decode().catch(function () {
-            tiles = null;
-            root.querySelector("[data-no-thumbnails]").hidden = false;
-            requestDraw();
-        });
+        atlas.decode().catch(function () { useDots(); requestDraw(); });
     }
 
     var canvas = root.querySelector("canvas"), ctx = canvas.getContext("2d");
@@ -454,17 +465,12 @@ HTML_TEMPLATE_3D = """<meta charset="utf-8">
     function drawTile(i, x, y, drawn) {
         var tile = tiles[i];
         if (tile < 0 || !atlas || !atlas.complete) {
-            ctx.beginPath(); ctx.arc(x, y, RADIUS * factor[i], 0, 6.2832); ctx.fill();
+            drawDot(i, x, y, RADIUS * factor[i]);
             return;
         }
         var sx = (tile %% atlasCols) * tileSize, sy = Math.floor(tile / atlasCols) * tileSize;
         ctx.drawImage(atlas, sx, sy, tileSize, tileSize, x - drawn / 2, y - drawn / 2, drawn, drawn);
-        // outline the thumbnail in its cluster's colour; items in no cluster
-        // (the last palette entry) get none
-        if (data.colour && data.colour[i] < data.palette.length - 1) {
-            ctx.strokeStyle = data.palette[data.colour[i]].slice(0, 7); ctx.lineWidth = 2;
-            ctx.strokeRect(x - drawn / 2, y - drawn / 2, drawn, drawn);
-        }
+        drawBorder(i, x, y, drawn);
     }
 
     function line(a, b) {
@@ -535,7 +541,7 @@ HTML_TEMPLATE_3D = """<meta charset="utf-8">
             if (x < -margin || x > width + margin || y < -margin || y > height + margin) continue;
             if (bucket && bucket[i] !== fill) { fill = bucket[i]; ctx.fillStyle = fills[fill]; }
             if (tiles) drawTile(i, x, y, drawn * factor[i]);
-            else { ctx.beginPath(); ctx.arc(x, y, RADIUS * factor[i], 0, 6.2832); ctx.fill(); }
+            else drawDot(i, x, y, RADIUS * factor[i]);
         }
 
         if (hovered > -1) {
@@ -680,6 +686,7 @@ HTML_TEMPLATE_3D = """<meta charset="utf-8">
         legend.hidden = false;
     }
 
+    addGuessedToLegend();
     window.addEventListener("resize", resize);
     resize();
 })();

@@ -195,8 +195,19 @@ class Source:
             dataset = dataset.get_parent()
         return chain
 
-    def iterate_items(self, processor=None, **kwargs):
-        return iter(self.items)
+    def iterate_items(self, processor=None, map_missing="default", **kwargs):
+        """As DataSet does it: missing values become their default, unless they are to be kept."""
+        from common.lib.item_mapping import MissingMappedField
+
+        for item in self.items:
+            missing = [key for key, value in item.items() if isinstance(value, MissingMappedField)]
+            if missing:
+                item = Item(item)
+            for key in missing:
+                strategy = map_missing.get(key, "default") if isinstance(map_missing, dict) else map_missing
+                if strategy != "keep":
+                    item[key] = item[key].value
+            yield item
 
 
 def make_embeddings(texts, dimensions=8):
@@ -2408,6 +2419,135 @@ def test_sizes_scale_between_the_bounds_and_fill_gaps_with_the_median():
     assert EmbeddingMap.size_factors(["a", None], "log") is None
 
 
+def run_sized_plots(tmp_path, counts, column="views", **parameters):
+    """
+    Run all three plots with 'Size by' over posts with the given counts.
+
+    :return dict:  `{plot name: (output dataset, payload or None on error)}`
+    """
+    from processors.visualisation.embedding_map import EmbeddingMap
+
+    records = [Item({"id": f"p{i}", "text": f"t{i}", "coordinates": [float(i), float(i % 2)]})
+               for i in range(len(counts))]
+    top = [Item({"id": f"p{i}", "timestamp": f"2024-01-0{i + 1}", column: count}) for i, count in enumerate(counts)]
+    parameters = {"size_column": column, "size_scale": "log", **parameters}
+
+    processor = EmbeddingMap.__new__(EmbeddingMap)
+    processor.dataset = FakeDataset(tmp_path, name="map")
+    processor.dataset.path = tmp_path / "map.html"
+    processor.source_dataset = TopSource(records, parameters={"algorithm": "umap"}, top=Source(top))
+    processor.interrupted = False
+    processor.parameters = {"max_text_length": 100, **parameters}
+    processor.process()
+
+    plot = plot_3d(tmp_path, records, 2, top_items=top, **parameters)
+    items = [Item({**record, "cluster": 0, "embedding": [1.0, i / 10]}) for i, record in enumerate(records)]
+    streams, _ = run_streams(tmp_path, items, top, **parameters)
+
+    return {name: (output, None if output.error else read_payload(output.path))
+            for name, output in (("map", processor.dataset), ("3d", plot.dataset), ("streams", streams.dataset))}
+
+
+def test_posts_without_a_count_are_left_out_unless_asked_for(tmp_path):
+    """A missing count has -1 as its default, and one negative value would turn off the logarithmic scale."""
+    from common.lib.item_mapping import MissingMappedField
+    from processors.visualisation.embedding_map import EmbeddingMap
+
+    views = [10, 1000, 1_000_000]
+    counts = [views[0], MissingMappedField(-1), views[1], "n/a", views[2]]
+
+    for name, (output, payload) in run_sized_plots(tmp_path, counts).items():
+        assert payload["sizes"] == EmbeddingMap.size_factors(views, "log"), name
+        assert len(payload["points"]) == len(payload["labels"]) == 3, name
+        assert [label.split("\n")[0] for label in payload["labels"]] == ["t0", "t2", "t4"], name
+        assert "views: 1,000,000" in payload["labels"][2], name
+        assert "guessed" not in payload, name
+        assert output.warning == "2 items had no value for 'views' and were left out.", name
+        assert output.num_rows == 3, name
+
+    for name, (output, payload) in run_sized_plots(tmp_path, counts, size_missing="median").items():
+        assert payload["sizes"] == EmbeddingMap.size_factors(counts, "log"), name
+        assert payload["sizes"][1] == payload["sizes"][2] == payload["sizes"][3], name
+        assert payload["guessed"] == [0, 1, 0, 1, 0], name
+        assert payload["guessed_label"] == "No value for views, size is the median (2)", name
+        assert "views: no value" in payload["labels"][1] and "views: 1,000" in payload["labels"][2], name
+        assert output.warning is None, name
+
+
+def test_nothing_is_marked_or_left_out_if_every_post_has_a_count(tmp_path):
+    for choice in ("leave_out", "median"):
+        for name, (output, payload) in run_sized_plots(tmp_path, [0, 5, 10.5], size_missing=choice).items():
+            assert len(payload["points"]) == 3 and "guessed" not in payload, name
+            assert "views: 0" in payload["labels"][0] and "views: 10.5" in payload["labels"][2], name
+            assert output.warning is None, name
+
+
+def test_posts_are_kept_if_none_has_a_count(tmp_path):
+    from common.lib.item_mapping import MissingMappedField
+
+    for name, (output, payload) in run_sized_plots(tmp_path, [MissingMappedField(-1)] * 4).items():
+        assert len(payload["points"]) == 4 and payload["sizes"] is None, name
+        assert output.warning is None, name
+        assert any("holds no numbers" in line for line in output.logs), name
+
+
+def test_leaving_out_too_many_posts_explains_what_to_do(tmp_path):
+    for name, (output, _) in run_sized_plots(tmp_path, [1, 2, None, None]).items():
+        assert "Only 2 items have a value for 'views'" in output.error, name
+        assert "median size" in output.error, name
+
+
+def test_3d_reductions_leave_out_posts_without_a_count(tmp_path):
+    """These get no height from a column, so they take another route than two-dimensional reductions."""
+    records = [{"id": f"p{i}", "text": f"t{i}", "coordinates": [float(i), float(i % 2), 1.0]} for i in range(4)]
+    top = [{"id": f"p{i}", "views": views} for i, views in enumerate([10, None, 1000, 100])]
+
+    output = plot_3d(tmp_path, records, 3, top_items=top, size_column="views").dataset
+    assert [label.split("\n") for label in read_payload(output.path)["labels"]] == [
+        ["t0", "views: 10"], ["t2", "views: 1,000"], ["t3", "views: 100"]]
+    assert output.warning == "1 items had no value for 'views' and were left out."
+
+    output = plot_3d(tmp_path, records, 3, top_items=top, size_column="views", size_missing="median").dataset
+    assert read_payload(output.path)["guessed"] == [0, 1, 0, 0]
+
+
+def test_leaving_posts_out_of_streams_does_not_move_the_others(tmp_path):
+    items, top = stream_items(drift=0.1)
+    top[2]["views"] = None
+    _, everything = run_streams(tmp_path, items, top, size_column="views", size_missing="median")
+    _, some = run_streams(tmp_path, items, top, size_column="views")
+
+    def place(payload):
+        return {label.split("\n")[0]: point[1:] for label, point in zip(payload["labels"], payload["points"])}
+
+    left_out = set(place(everything)) - set(place(some))
+    assert left_out == {"cluster 0 day 2"}
+    assert place(some) == {name: point for name, point in place(everything).items() if name not in left_out}
+    # the marked posts are still the same ones
+    def marked(payload):
+        return {payload["labels"][index].split("\n")[0] for index in payload["marked"]}
+    assert marked(some) == marked(everything) - left_out
+
+
+def test_items_with_a_missing_value_are_left_off_the_axis(tmp_path):
+    """The default of a missing value would otherwise pass for a real height or moment."""
+    from common.lib.item_mapping import MissingMappedField
+
+    records = [{"id": f"p{i}", "text": f"t{i}", "coordinates": [float(i), float(i % 2)]} for i in range(5)]
+    top = [{"id": f"p{i}", "likes": i * 10} for i in range(4)] + [{"id": "p4", "likes": MissingMappedField(-1)}]
+    plot = plot_3d(tmp_path, records, 2, top_items=top, axis_column="likes")
+    assert len(read_payload(plot.dataset.path)["points"]) == 4
+    assert any("1 items had no value for 'likes'" in line for line in plot.dataset.logs)
+
+    items, top = stream_items()
+    for index, item in enumerate(top):
+        item["unix_timestamp"] = 1_700_000_000 + index * 86400
+    top[0]["unix_timestamp"] = MissingMappedField(-1)
+    processor, payload = run_streams(tmp_path, items, top, time_column="unix_timestamp")
+    assert processor.dataset.error is None, processor.dataset.error
+    assert len(payload["points"]) == len(items) - 1
+
+
 def test_the_map_sizes_a_reposted_file_by_its_largest_post(tmp_path):
     from processors.visualisation.embedding_map import EmbeddingMap
 
@@ -2428,7 +2568,10 @@ def test_the_map_sizes_a_reposted_file_by_its_largest_post(tmp_path):
     processor.parameters = {"max_text_length": 100, "size_column": "views", "size_scale": "linear"}
     processor.process()
 
-    sizes = read_payload(processor.dataset.path)["sizes"]
+    payload = read_payload(processor.dataset.path)
+    sizes = payload["sizes"]
+    assert payload["labels"][0].endswith("views: 1,000 (highest of 2 posts)")
+    assert payload["labels"][1].endswith("views: 100")
     # v1's largest post has the most views of all
     assert sizes[0] == max(sizes) and sizes[2] == min(sizes)
 

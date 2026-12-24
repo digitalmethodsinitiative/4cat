@@ -12,7 +12,8 @@ from common.lib.exceptions import QueryParametersException
 from common.lib.user_input import UserInput
 from processors.machine_learning.embedding_similarity import embed_query, get_size_error
 from processors.visualisation.embedding_map import (CLUSTER_PALETTE, CLUSTERED_EMBEDDINGS, EMBEDDING_TYPES,
-                                                    MAX_TICKS, NOISE_COLOUR, OTHER_CLUSTERS_COLOUR, EmbeddingMap)
+                                                    MARKS_SCRIPT, MAX_TICKS, NOISE_COLOUR, OTHER_CLUSTERS_COLOUR,
+                                                    EmbeddingMap)
 
 __author__ = "Sal Hagen"
 __credits__ = ["Sal Hagen"]
@@ -479,7 +480,6 @@ class EmbeddingStreams(EmbeddingMap):
         distances = distances[order]
         raw_times = [raw_times[index] for index in order]
         raw_splits = [raw_splits[index] for index in order]
-        raw_sizes = [raw_sizes[index] for index in order]
 
         if split_column:
             sides = [1 if self.is_true(value) else -1 for value in raw_splits]
@@ -493,6 +493,21 @@ class EmbeddingStreams(EmbeddingMap):
                 sides.append(1 if counts[group] % 2 == 0 else -1)
                 counts[group] += 1
             halves = {"top": "alternating", "bottom": "alternating"}
+
+        # leave out posts without a size only now, so that the others keep their
+        # distance and stay in the same half
+        sizing = self.choose_sizes([raw_sizes[index] for index in order]) if size_column else None
+        error = self.get_too_few_error(sizing)
+        if error:
+            self.dataset.finish_with_error(error)
+            return
+        if sizing:
+            shown = sizing["keep"]
+            point_records, times, windows, groups = point_records[shown], times[shown], windows[shown], groups[shown]
+            distances = distances[shown]
+            raw_times, raw_splits, sides = self.pick(shown, raw_times, raw_splits, sides)
+            renumber = {old: new for new, old in enumerate(shown)}
+            marked = [renumber[index] for index in marked if index in renumber]
 
         axis = self.build_axis(raw_times, "value", time_column)
         extent = max(1.0, float(distances.max()))
@@ -514,16 +529,12 @@ class EmbeddingStreams(EmbeddingMap):
                 label += f"\n{self.cluster_label(clusters[index])}"
             if split_column:
                 label += f"\n{split_column}: {self.shorten(raw_splits[index] if raw_splits[index] is not None else '')}"
+            if sizing and size_column != split_column:
+                label += f"\n{sizing['notes'][index]}"
             if index in marked:
                 label += ("\n(the reference)" if reference == "item"
                           else "\n(this cluster's medoid)" if per_cluster else "\n(the medoid)")
             labels.append(label)
-
-        sizes = None
-        if size_column:
-            sizes = self.size_factors(raw_sizes, parameters.get("size_scale", "log"))
-            if sizes is None:
-                self.dataset.log(f"Not sizing by '{size_column}': it holds no numbers.")
 
         trend = []
         if parameters.get("trend_lines", True):
@@ -540,6 +551,8 @@ class EmbeddingStreams(EmbeddingMap):
             window = "each cluster's first time window" if per_cluster else "the first time window"
             warnings.append(f"{excluded:,} items in {window} have no previous window to compare with and were left "
                             f"out.")
+        if sizing:
+            warnings.extend(sizing["warnings"])
         for warning in warnings:
             self.dataset.log(warning)
 
@@ -548,9 +561,9 @@ class EmbeddingStreams(EmbeddingMap):
             outfile.write(self.get_html_streams(
                 [[round(position, 6), round(float(distance), 5), side]
                  for position, distance, side in zip(axis["positions"], distances, sides)],
-                labels, self.window_ticks(times, unit), extent, halves, trend, marked, atlas, colours, sizes))
+                labels, self.window_ticks(times, unit), extent, halves, trend, marked, atlas, colours, sizing))
 
-        point_count = len(order)
+        point_count = len(point_records)
         self.dataset.update_status(f"Plotted {point_count:,} points", is_final=True)
         if warnings:
             self.dataset.finish_with_warning(point_count, " ".join(warnings))
@@ -698,7 +711,7 @@ class EmbeddingStreams(EmbeddingMap):
 
     def get_html_streams(self, points: list, labels: list, ticks: list, extent: float, halves: dict, trend: list,
                          marked: list, atlas: dict | None = None, colours: dict | None = None,
-                         sizes: list | None = None) -> str:
+                         sizing: dict | None = None) -> str:
         """
         Build the self-contained HTML page.
 
@@ -716,15 +729,15 @@ class EmbeddingStreams(EmbeddingMap):
         :param list marked:  Indices of points to mark as the reference
         :param dict atlas:  Sprite sheet from `load_sprite()`, or `None`
         :param dict colours:  Cluster colours from `cluster_colours()`, or `None`
-        :param list sizes:  Size factor per point, or `None`
+        :param dict sizing:  Sizes from `choose_sizes()`, or `None`
         :return str:  HTML
         """
         reference = self.describe_reference()
         payload = self.encode_payload({
             "points": points, "labels": labels, "ticks": ticks, "extent": extent, "halves": halves, "trend": trend,
-            "marked": marked, "sizes": sizes, "reference": reference,
+            "marked": marked, "reference": reference,
             "markedLabel": "reference" if self.parameters.get("reference") == "item" else "medoid",
-            **(colours or {}),
+            **self.describe_sizes(sizing), **(colours or {}),
         }, atlas)
 
         container = f"embedding-streams-{self.dataset.key}"
@@ -736,11 +749,11 @@ class EmbeddingStreams(EmbeddingMap):
             subtitle += f" &middot; {drawn:,} thumbnails"
         if colours:
             subtitle += " &middot; coloured by cluster"
-        if sizes:
+        if sizing:
             subtitle += " &middot; sized by " + self.escape(self.parameters.get("size_column"))
 
         return HTML_TEMPLATE_STREAMS % {"container": container, "payload": payload, "subtitle": subtitle,
-                                        "notice": self.thumbnails_notice(atlas)}
+                                        "notice": self.thumbnails_notice(atlas), "marks": MARKS_SCRIPT}
 
 
 HTML_TEMPLATE_STREAMS = """<meta charset="utf-8">
@@ -785,17 +798,12 @@ HTML_TEMPLATE_STREAMS = """<meta charset="utf-8">
         if (!files || !linkBase || i < 0 || !files[i]) return "";
         return linkBase + encodeURIComponent(files[i]);
     }
-    var atlas = null;
+%(marks)s    var atlas = null;
     if (data.atlas) {
         atlas = new Image();
         atlas.onload = function () { draw(); };
         atlas.src = data.atlas;
-        // some browsers cannot show a very large sheet: say so, and use dots
-        atlas.decode().catch(function () {
-            tiles = null;
-            root.querySelector("[data-no-thumbnails]").hidden = false;
-            draw();
-        });
+        atlas.decode().catch(function () { useDots(); draw(); });
     }
 
     var canvas = root.querySelector("canvas"), ctx = canvas.getContext("2d");
@@ -828,17 +836,12 @@ HTML_TEMPLATE_STREAMS = """<meta charset="utf-8">
     function drawTile(i, xy, drawn) {
         var tile = tiles[i];
         if (tile < 0 || !atlas || !atlas.complete) {
-            ctx.beginPath(); ctx.arc(xy[0], xy[1], RADIUS * sizeOf(i), 0, 6.2832); ctx.fill();
+            drawDot(i, xy[0], xy[1], RADIUS * sizeOf(i));
             return;
         }
         var sx = (tile %% atlasCols) * tileSize, sy = Math.floor(tile / atlasCols) * tileSize;
         ctx.drawImage(atlas, sx, sy, tileSize, tileSize, xy[0] - drawn / 2, xy[1] - drawn / 2, drawn, drawn);
-        // outline the thumbnail in its cluster's colour; items in no cluster
-        // (the last palette entry) get none
-        if (colour && colour[i] < palette.length - 1) {
-            ctx.strokeStyle = palette[colour[i]].slice(0, 7); ctx.lineWidth = 2;
-            ctx.strokeRect(xy[0] - drawn / 2, xy[1] - drawn / 2, drawn, drawn);
-        }
+        drawBorder(i, xy[0], xy[1], drawn);
     }
 
     function line(x1, y1, x2, y2) {
@@ -959,7 +962,7 @@ HTML_TEMPLATE_STREAMS = """<meta charset="utf-8">
                 if (xy[0] < LEFT - 30 || xy[0] > width + 30 || xy[1] < TOP - 30 || xy[1] > height + 30) continue;
                 if (colour && colour[i] !== fill) { fill = colour[i]; ctx.fillStyle = palette[fill]; }
                 if (tiles) drawTile(i, xy, drawn * sizeOf(i));
-                else { ctx.beginPath(); ctx.arc(xy[0], xy[1], RADIUS * sizeOf(i), 0, 6.2832); ctx.fill(); }
+                else drawDot(i, xy[0], xy[1], RADIUS * sizeOf(i));
             }
         }
 
@@ -1075,6 +1078,7 @@ HTML_TEMPLATE_STREAMS = """<meta charset="utf-8">
         legend.hidden = false;
     }
 
+    addGuessedToLegend();
     window.addEventListener("resize", resize);
     resize();
 })();
