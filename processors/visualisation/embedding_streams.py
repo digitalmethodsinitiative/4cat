@@ -739,7 +739,8 @@ class EmbeddingStreams(EmbeddingMap):
         if sizes:
             subtitle += " &middot; sized by " + self.escape(self.parameters.get("size_column"))
 
-        return HTML_TEMPLATE_STREAMS % {"container": container, "payload": payload, "subtitle": subtitle}
+        return HTML_TEMPLATE_STREAMS % {"container": container, "payload": payload, "subtitle": subtitle,
+                                        "notice": self.thumbnails_notice(atlas)}
 
 
 HTML_TEMPLATE_STREAMS = """<meta charset="utf-8">
@@ -759,7 +760,7 @@ HTML_TEMPLATE_STREAMS = """<meta charset="utf-8">
 #%(container)s .em-swatch { flex: none; width: 9px; height: 9px; border-radius: 50%%; }
 #%(container)s .em-swatch.em-ring { background: none; border: 2px solid #1c1c20; box-sizing: border-box; }
 </style>
-<div class="em-bar"><span>%(subtitle)s &middot; scroll to zoom, drag to pan</span><button type="button" data-reset>Reset view</button></div>
+<div class="em-bar"><span>%(subtitle)s &middot; scroll to zoom, drag to pan%(notice)s</span><button type="button" data-reset>Reset view</button></div>
 <canvas></canvas>
 <div class="em-legend" hidden></div>
 <div class="em-tip"></div>
@@ -789,6 +790,12 @@ HTML_TEMPLATE_STREAMS = """<meta charset="utf-8">
         atlas = new Image();
         atlas.onload = function () { draw(); };
         atlas.src = data.atlas;
+        // some browsers cannot show a very large sheet: say so, and use dots
+        atlas.decode().catch(function () {
+            tiles = null;
+            root.querySelector("[data-no-thumbnails]").hidden = false;
+            draw();
+        });
     }
 
     var canvas = root.querySelector("canvas"), ctx = canvas.getContext("2d");

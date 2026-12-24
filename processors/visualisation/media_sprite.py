@@ -23,6 +23,18 @@ __email__ = "4cat@oilab.eu"
 
 SPRITE_NAME = "sprite.jpg"
 
+# Largest sheet that browsers can show. They unpack an image to 4 bytes per pixel
+# and limit the size of the result. This is the limit of Firefox:
+# 'image.mem.surfacecache.max_size_kb' (2,024 MB) in
+# https://github.com/mozilla-firefox/firefox/blob/main/modules/libpref/init/StaticPrefList.yaml
+# Chrome's limit is slightly higher (2,048 MB), see 'SizeCalculationMayOverflow' in
+# https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/platform/image-decoders/image_decoder.h
+MAX_SHEET_BYTES = 2024 * 1024 * 1024
+BYTES_PER_PIXEL = 4
+
+# Smallest and largest tile size that can be chosen, in pixels
+TILE_SIZE_RANGE = (16, 256)
+
 class MediaSprite(BasicProcessor):
     """
     Merge a dataset of thumbnails into a single sprite sheet.
@@ -30,8 +42,9 @@ class MediaSprite(BasicProcessor):
     type = "media-sprite"  # job type ID
     category = "Visual"  # category
     title = "Generate sprite sheet"  # title displayed in UI
-    description = ("Merge thumbnails into a single image (sprite sheet), together with a metadata file that "
-                   "indicates the position of each image. Can be used by some other processors to display thumbnails.")
+    description = ("Merge thumbnails into a single image (sprite sheet), so that plots like 'Plot embeddings' can show "
+                   "them. This is a helper file that is not meant for viewing; use 'Image wall' to see images side by "
+                   "side.")
     extension = "zip"  # extension of result file, used internally and in UI
     # no media_type since the sheet is not really something to use in post-processors
 
@@ -49,15 +62,25 @@ class MediaSprite(BasicProcessor):
         :param config ConfigManager|None config:  Configuration reader (context-aware)
         :return dict:   Options for this processor
         """
+        smallest_tile, largest_tile = TILE_SIZE_RANGE
+        tooltip = "Tiles are square and cropped from the middle."
+
+        # the number of thumbnails is not known yet if they are still being made
+        count = parent_dataset.num_rows if parent_dataset else 0
+        if count and cls.largest_tile_size(count) < largest_tile:
+            largest_tile = max(smallest_tile, cls.largest_tile_size(count))
+            tooltip += (f" With {count:,} thumbnails, tiles can be at most {largest_tile} pixels; browsers cannot show "
+                        f"a larger sheet.")
+
         return {
             "tile_size": {
                 "type": UserInput.OPTION_TEXT,
                 "help": "Tile size in pixels",
-                "default": 48,
-                "min": 16,
-                "max": 256,
+                "default": min(48, largest_tile),
+                "min": smallest_tile,
+                "max": largest_tile,
                 "coerce_type": int,
-                "tooltip": "Tiles are square and cropped from the middle.",
+                "tooltip": tooltip,
             },
             "quality": {
                 "type": UserInput.OPTION_TEXT,
@@ -69,6 +92,18 @@ class MediaSprite(BasicProcessor):
                 "tooltip": "JPEG quality of the sheet.",
             },
         }
+
+    @staticmethod
+    def largest_tile_size(count: int) -> int:
+        """
+        The largest tiles that still fit on a sheet that browsers can show
+
+        :param int count:  Number of thumbnails on the sheet
+        :return int:  Tile size in pixels
+        """
+        columns = math.ceil(math.sqrt(count))
+        rows = math.ceil(count / columns)
+        return max(1, math.isqrt(MAX_SHEET_BYTES // (columns * rows * BYTES_PER_PIXEL)))
 
     def process(self):
         """
@@ -118,6 +153,14 @@ class MediaSprite(BasicProcessor):
         size = min(requested, smallest)
         if size != requested:
             self.dataset.log(f"Using {size}px tiles rather than {requested}px: the smallest picture is {smallest}px")
+
+        # the form already limits the tile size, but not if the number of
+        # thumbnails was unknown when this was queued
+        largest = self.largest_tile_size(len(tiles))
+        if size > largest:
+            self.dataset.log(f"Using {largest}px tiles rather than {size}px: with {len(tiles):,} pictures, a sheet "
+                             f"with larger tiles would be too big for browsers to show")
+            size = largest
 
         # square-ish
         columns = math.ceil(math.sqrt(len(tiles)))

@@ -129,7 +129,8 @@ class EmbeddingMap(BasicProcessor):
         else:
             options["colour_clusters_info"] = {
                 "type": UserInput.OPTION_INFO,
-                "help": "Run **Cluster embeddings** on the reduced embeddings to colour items by cluster.",
+                "help": "To colour items by cluster, run **Cluster embeddings** on the original embeddings, then "
+                        "**Reduce dimensions of embeddings** on the clusters, and plot that result.",
             }
 
         options.update(cls.get_size_options(cls.get_top_columns(parent_dataset)))
@@ -139,18 +140,22 @@ class EmbeddingMap(BasicProcessor):
         sprites = cls.find_sprite_datasets(parent_dataset)
         embeddings = cls.get_embeddings_dataset(parent_dataset)
         if sprites:
+            # someone who made a sprite sheet most likely wants to see it, so
+            # start with the last one listed
             options["thumbnails"] = {
                 "type": UserInput.OPTION_CHOICE,
                 "help": "Thumbnails",
                 "options": {"": "No thumbnails, just dots", **sprites},
-                "default": "",
-                "tooltip": "Draw each item as its thumbnail instead of a dot using the outputs of 'Generate thumbnails'.",
+                "default": list(sprites)[-1],
+                "tooltip": "Draw each item as its thumbnail instead of a dot, using a result of 'Generate sprite "
+                           "sheet'.",
             }
         elif embeddings and embeddings.type in MEDIA_EMBEDDINGS:
             options["thumbnails_info"] = {
                 "type": UserInput.OPTION_INFO,
-                "help": "Run **Generate thumbnails** on the media these embeddings came from to show "
-                        "thumbnails on the map.",
+                "help": "To show thumbnails instead of dots, run **Generate thumbnails** on the media these "
+                        "embeddings came from, then **Generate sprite sheet** on the thumbnails. Reload this page "
+                        "when both are done.",
             }
 
         return options
@@ -796,6 +801,25 @@ class EmbeddingMap(BasicProcessor):
         return tiles, sources
 
     @staticmethod
+    def thumbnails_notice(atlas: dict | None) -> str:
+        """
+        Message for when a browser cannot show the sprite sheet
+
+        How large a sheet can be depends on the browser and on the memory of
+        the computer it runs on, so only the page itself can find out. It is
+        hidden until then.
+
+        :param dict atlas:  Sprite sheet from `load_sprite()`, or `None`
+        :return str:  HTML, empty if there is no sheet
+        """
+        if not atlas:
+            return ""
+
+        return (f"<strong data-no-thumbnails hidden><br>Your browser could not show the thumbnails, so this plot uses "
+                f"dots instead. The sprite sheet may be too large for it. Run 'Generate sprite sheet' again with tiles "
+                f"smaller than {atlas['tile']} pixels to see them.</strong>")
+
+    @staticmethod
     def encode_payload(data: dict, atlas: dict | None = None) -> str:
         """
         Serialise the map's data for embedding in a `<script>` tag.
@@ -869,7 +893,7 @@ class EmbeddingMap(BasicProcessor):
             interaction += ", click to open the media"
 
         return HTML_TEMPLATE % {"container": container, "payload": payload, "subtitle": subtitle,
-                                "interaction": interaction}
+                                "interaction": interaction, "notice": self.thumbnails_notice(atlas)}
 
 
 HTML_TEMPLATE = """<meta charset="utf-8">
@@ -888,7 +912,7 @@ HTML_TEMPLATE = """<meta charset="utf-8">
 #%(container)s .em-swatch { flex: none; width: 9px; height: 9px; border-radius: 50%%; }
 #%(container)s .em-tip.visible { opacity: 1; }
 </style>
-<div class="em-bar"><span>%(subtitle)s &middot; %(interaction)s</span><button type="button" data-reset>Reset view</button></div>
+<div class="em-bar"><span>%(subtitle)s &middot; %(interaction)s%(notice)s</span><button type="button" data-reset>Reset view</button></div>
 <canvas></canvas>
 <div class="em-legend" hidden></div>
 <div class="em-tip"></div>
@@ -920,6 +944,12 @@ HTML_TEMPLATE = """<meta charset="utf-8">
         // one decode for every thumbnail; redraw once it is ready
         atlas.onload = function () { draw(); };
         atlas.src = data.atlas;
+        // some browsers cannot show a very large sheet: say so, and use dots
+        atlas.decode().catch(function () {
+            tiles = null;
+            root.querySelector("[data-no-thumbnails]").hidden = false;
+            draw();
+        });
     }
     var canvas = root.querySelector("canvas"), ctx = canvas.getContext("2d");
     var tip = root.querySelector(".em-tip");

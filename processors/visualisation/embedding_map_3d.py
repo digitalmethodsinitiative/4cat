@@ -310,7 +310,8 @@ class EmbeddingMap3D(EmbeddingMap):
         if sizes:
             subtitle += " &middot; sized by " + self.escape(self.parameters.get("size_column"))
 
-        return HTML_TEMPLATE_3D % {"container": container, "payload": payload, "subtitle": subtitle}
+        return HTML_TEMPLATE_3D % {"container": container, "payload": payload, "subtitle": subtitle,
+                                   "notice": self.thumbnails_notice(atlas)}
 
 
 HTML_TEMPLATE_3D = """<meta charset="utf-8">
@@ -334,7 +335,7 @@ HTML_TEMPLATE_3D = """<meta charset="utf-8">
 #%(container)s .em-tip { position: absolute; max-width: 320px; padding: 8px 10px; font-size: 12px; line-height: 1.45; color: #1c1c20; background: #fff; border: 1px solid #cacad0; border-radius: 4px; box-shadow: 0 2px 10px #00000026; pointer-events: none; opacity: 0; transition: opacity .1s; white-space: pre-wrap; overflow-wrap: anywhere; z-index: 2; }
 #%(container)s .em-tip.visible { opacity: 1; }
 </style>
-<div class="em-bar"><span>%(subtitle)s</span><span class="em-buttons">
+<div class="em-bar"><span>%(subtitle)s%(notice)s</span><span class="em-buttons">
 <button type="button" data-preset="angled">Angled</button><button type="button" data-preset="top">Top</button><button type="button" data-preset="side">Side</button><button type="button" data-preset="front">Front</button>
 <button type="button" data-perspective aria-pressed="false">Perspective</button><button type="button" data-reset>Reset view</button>
 </span></div>
@@ -367,6 +368,12 @@ HTML_TEMPLATE_3D = """<meta charset="utf-8">
         atlas = new Image();
         atlas.onload = function () { requestDraw(); };
         atlas.src = data.atlas;
+        // some browsers cannot show a very large sheet: say so, and use dots
+        atlas.decode().catch(function () {
+            tiles = null;
+            root.querySelector("[data-no-thumbnails]").hidden = false;
+            requestDraw();
+        });
     }
 
     var canvas = root.querySelector("canvas"), ctx = canvas.getContext("2d");

@@ -682,16 +682,18 @@ def test_map_offers_no_sprites_for_non_media(tmp_path, dataset_type):
 def test_map_option_is_a_picker_when_sprites_exist(tmp_path):
     from processors.visualisation.embedding_map import EmbeddingMap
 
-    thumbnails, _ = sheet_pair(tmp_path, "sprite1", size=48, rows=9)
-    archive = FakeDataset(tmp_path, name="archive", children=[thumbnails])
+    older, _ = sheet_pair(tmp_path, "sprite1", size=48, rows=9)
+    newer, _ = sheet_pair(tmp_path, "sprite2", size=96, rows=9)
+    archive = FakeDataset(tmp_path, name="archive", children=[older, newer])
     embeddings = FakeDataset(tmp_path, name="emb", dataset_type="image-embeddings", parent=archive)
     reduced = FakeDataset(tmp_path, name="red", dataset_type="reduce-embeddings", parent=embeddings)
 
     options = EmbeddingMap.get_options(parent_dataset=reduced, config=None)
     assert options["thumbnails"]["type"] == "choice"
-    # "no thumbnails" has to stay available, and be the default
-    assert options["thumbnails"]["default"] == ""
-    assert "sprite1" in options["thumbnails"]["options"]
+    # "no thumbnails" has to stay available
+    assert list(options["thumbnails"]["options"]) == ["", "sprite1", "sprite2"]
+    # but whoever made a sheet most likely wants to see it
+    assert options["thumbnails"]["default"] == "sprite2"
 
 
 def test_map_explains_how_to_get_thumbnails_when_there_are_none(tmp_path):
@@ -704,7 +706,24 @@ def test_map_explains_how_to_get_thumbnails_when_there_are_none(tmp_path):
 
     options = EmbeddingMap.get_options(parent_dataset=reduced, config=None)
     assert "thumbnails" not in options
+    # both steps are needed: thumbnails alone do not show up on the map
     assert "Generate thumbnails" in options["thumbnails_info"]["help"]
+    assert "Generate sprite sheet" in options["thumbnails_info"]["help"]
+
+
+def test_map_explains_how_to_colour_by_cluster(tmp_path):
+    """Clusters are made from the embeddings, so that has to come before reducing them."""
+    from processors.machine_learning.cluster_embeddings import ClusterEmbeddings
+    from processors.machine_learning.reduce_embeddings import ReduceEmbeddings
+    from processors.visualisation.embedding_map import EmbeddingMap
+
+    embeddings = FakeDataset(tmp_path, name="emb", dataset_type="text-embeddings")
+    reduced = FakeDataset(tmp_path, name="red", dataset_type="reduce-embeddings", parent=embeddings)
+
+    explanation = EmbeddingMap.get_options(parent_dataset=reduced, config=None)["colour_clusters_info"]["help"]
+    assert explanation.index(ClusterEmbeddings.title) < explanation.index(ReduceEmbeddings.title)
+    assert "reduce-embeddings" not in ClusterEmbeddings.compatibility.types
+    assert ClusterEmbeddings.type in ReduceEmbeddings.compatibility.types
 
 
 # --------------------------------------------------------------------------- #
@@ -1004,6 +1023,44 @@ def test_tiles_are_reduced_but_never_enlarged(tmp_path):
     dataset = pack_sheet(tmp_path, small, name="smallsheet", tile_size=48)
     assert MediaSprite.read_sprite(dataset)["tile"] == 20
     assert any("rather than 48px" in line for line in dataset.logs)
+
+
+@pytest.mark.parametrize("count, largest", [(0, 256), (988, 256), (8010, 256), (8011, 255), (10000, 230),
+                                            (200000, 51), (5000000, 16)])
+def test_tile_size_is_limited_by_the_number_of_thumbnails(tmp_path, count, largest):
+    """Browsers cannot show very large sheets, and the plot would then have no thumbnails."""
+    from common.lib.exceptions import QueryParametersException
+    from common.lib.user_input import UserInput
+    from processors.visualisation.media_sprite import MediaSprite
+
+    thumbnails = FakeDataset(tmp_path, dataset_type="media-thumbnails", rows=count)
+    options = MediaSprite.get_options(parent_dataset=thumbnails, config=None)
+    assert options["tile_size"]["max"] == largest
+    assert options["tile_size"]["min"] <= options["tile_size"]["default"] <= largest
+
+    form = {"option-quality": "70", "option-tile_size": str(largest)}
+    assert UserInput.parse_all(options, form, silently_correct=False)["tile_size"] == largest
+    with pytest.raises(QueryParametersException, match=f"{largest} or lower"):
+        UserInput.parse_all(options, {**form, "option-tile_size": str(largest + 1)}, silently_correct=False)
+
+
+def test_tile_size_is_not_limited_without_a_dataset():
+    from processors.visualisation.media_sprite import MediaSprite
+
+    assert MediaSprite.get_options()["tile_size"]["max"] == 256
+
+
+def test_tiles_are_reduced_if_the_sheet_would_be_too_large(tmp_path, monkeypatch):
+    """The number of pictures may be unknown when this is queued, so the form cannot always stop it."""
+    from processors.visualisation import media_sprite as module
+
+    monkeypatch.setattr(module, "MAX_SHEET_BYTES", 3 * 33 * 2 * 33 * 4)
+    pictures = make_picture_archive(tmp_path, {f"a/{i}.jpeg": (64, 64) for i in range(5)}, name="many")
+    dataset = pack_sheet(tmp_path, pictures, name="manysheet", tile_size=48)
+
+    # five pictures need three columns and two rows
+    assert module.MediaSprite.read_sprite(dataset)["tile"] == 33
+    assert any("too big for browsers" in line for line in dataset.logs)
 
 
 def test_sheets_are_found_under_frames_as_well_as_thumbnails(tmp_path):
@@ -1836,6 +1893,32 @@ def test_the_reducer_carries_the_cluster_along(tmp_path):
     from processors.machine_learning.reduce_embeddings import ReduceEmbeddings
     assert ReduceEmbeddings.map_item(records[0]).get_item_data()["cluster"] == 0
     assert isinstance(ReduceEmbeddings.map_item({"id": "x", "coordinates": []}).data["cluster"], MissingMappedField)
+
+
+def test_plots_say_so_if_the_browser_cannot_show_the_thumbnails(tmp_path):
+    """Only the browser knows how large a sheet it can show, so the message is in the page and hidden at first."""
+    import numpy as np
+    from processors.visualisation.embedding_map import EmbeddingMap
+    from processors.visualisation.embedding_map_3d import EmbeddingMap3D
+    from processors.visualisation.embedding_streams import EmbeddingStreams
+
+    sheet = {"uri": "data:image/jpeg;base64,AAAA", "tile": 96, "cols": 1, "tiles": [0], "files": ["a.jpeg"], "base": ""}
+    plots = {
+        EmbeddingMap: lambda plot, atlas: plot.get_html(np.asarray([[0.0, 0.0]]), ["a"], atlas),
+        EmbeddingMap3D: lambda plot, atlas: plot.get_html_3d([[0, 0, 0]], ["a"], None, atlas),
+        EmbeddingStreams: lambda plot, atlas: plot.get_html_streams([[0, 0, 1]], ["a"], [], 1.0, {}, [], [], atlas),
+    }
+
+    for plot_class, get_html in plots.items():
+        plot = plot_class.__new__(plot_class)
+        plot.dataset, plot.source_dataset = FakeDataset(tmp_path), FakeDataset(tmp_path)
+        plot.parameters = {}
+
+        html = get_html(plot, sheet)
+        assert html.count("<strong data-no-thumbnails hidden>") == 1, plot_class.type
+        assert "smaller than 96 pixels" in html, plot_class.type
+        assert "atlas.decode().catch(" in html, plot_class.type
+        assert "<strong data-no-thumbnails" not in get_html(plot, None), plot_class.type
 
 
 def test_plots_look_past_the_clustering_for_thumbnails(tmp_path):
