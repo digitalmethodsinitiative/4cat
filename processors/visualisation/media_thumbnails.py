@@ -40,7 +40,7 @@ class MediaThumbnails(BasicProcessor):
     title = "Generate thumbnails"  # title displayed in UI
     description = ("Reduce every image or video frame to a small square thumbnail, each saved as its own file.")
     extension = "zip"  # extension of result file, used internally and in UI
-    media_type = "image"  # media type of the dataset
+    # no media_type, because these are in a folder and most image processors cannot use files in folders yet
 
     # also allow video, which is a bit odd perhaps, but sometimes you just want the thumbnails in post-processors
     # and don't want to also download images, which takes longer.
