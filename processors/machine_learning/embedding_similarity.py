@@ -214,6 +214,8 @@ class EmbeddingSimilarity(BasicProcessor):
 
         # the similarity of each of a post's files, to save as annotations
         self.post_scores = {}
+        # files that belong to no post, so their score cannot be annotated
+        self.unmatched = 0
         self.save_annotations_enabled = self.parameters.get("save_annotations", False)
         # size of items that could not be compared because it differs from the text's
         self.different_size = None
@@ -228,6 +230,9 @@ class EmbeddingSimilarity(BasicProcessor):
 
         written, skipped = scored
         self.save_post_scores(self.similarity_label(query_text))
+        if self.unmatched:
+            self.dataset.log(f"{self.unmatched:,} files could not be linked to a post in the original dataset, so "
+                             f"their similarity was not added as an annotation.")
 
         status = f"Compared {written:,} items to your text"
         if skipped:
@@ -381,6 +386,9 @@ class EmbeddingSimilarity(BasicProcessor):
         writer.writerow({**row, "post_ids": ", ".join([str(post_id) for post_id in row["post_ids"]])})
 
         if self.save_annotations_enabled:
+            if not row["post_ids"]:
+                self.unmatched += 1
+
             # a file can belong to several posts, and a post can have several files
             for post_id in row["post_ids"]:
                 if post_id:
@@ -428,7 +436,8 @@ class EmbeddingSimilarity(BasicProcessor):
 
         :param item:  Embedding record from the parent dataset
         :param dict post_id_map:  Filenames to post IDs, from `.metadata.json`
-        :return list:  Post IDs to attach values to
+        :return list:  Post IDs to attach values to; empty for a media file
+          that is not known to belong to a post
         """
         recorded = item.get("post_ids")
         if recorded:
@@ -438,12 +447,13 @@ class EmbeddingSimilarity(BasicProcessor):
                 return [post_id.strip() for post_id in recorded.split(",") if post_id.strip()]
             return [post_id for post_id in recorded if post_id]
 
-        # a media file is named after its contents, so the archive says which
-        # posts it came from; a text embedding's own ID is already a post's
+        # the ID of a media file is its name and not that of a post, so only the
+        # archive can say which posts it came from, if any
         filename = item.get("filename")
-        if filename in post_id_map:
-            return [post_id for post_id in post_id_map[filename] if post_id]
+        if filename:
+            return [post_id for post_id in post_id_map.get(filename, []) if post_id]
 
+        # a text embedding's own ID is already a post's
         item_id = item.get("id")
 
         return [item_id] if item_id else []

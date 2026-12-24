@@ -322,8 +322,11 @@ def test_post_ids_survive_the_round_trip_through_the_mapper():
     ({"id": "hash2", "filename": "hash2.mp4"}, {"hash2.mp4": ["p3"]}, ["p3"]),
     # a text embedding has no file, and its own id already is the post
     ({"id": "post42"}, {}, ["post42"]),
-    # media the metadata does not know: better its own id than nothing
-    ({"id": "hash9", "filename": "hash9.mp4"}, {"hash1.mp4": ["p1"]}, ["hash9"]),
+    # media the metadata does not know: its own ID is not that of a post
+    ({"id": "hash9", "filename": "hash9.mp4"}, {"hash1.mp4": ["p1"]}, []),
+    ({"id": "hash9", "filename": "hash9.mp4", "post_ids": ""}, {}, []),
+    # clustered text embeddings have an empty filename
+    ({"id": "post42", "filename": "", "post_ids": ""}, {}, ["post42"]),
     # blanks must not become annotations on an empty item
     ({"id": "hash1", "post_ids": "p1, , p2"}, {}, ["p1", "p2"]),
     ({"id": None}, {}, []),
@@ -465,7 +468,9 @@ def test_similarity_runs_on_clustered_embeddings(tmp_path, monkeypatch):
     processor = EmbeddingSimilarity.__new__(EmbeddingSimilarity)
     processor.dataset, processor.config, processor.log, processor.interrupted = Output(), Config(), None, False
     processor.source_dataset = Clustered("cluster-embeddings", parent=embeddings)
-    processor.parameters = {"query_text": "a cat", "sort": True, "save_annotations": False}
+    processor.parameters = {"query_text": "a cat", "sort": True, "save_annotations": True}
+    annotations = []
+    processor.save_annotations = lambda batch, **kwargs: annotations.extend(batch) or len(batch)
     processor.process()
 
     assert processor.dataset.error is None, processor.dataset.error
@@ -476,6 +481,10 @@ def test_similarity_runs_on_clustered_embeddings(tmp_path, monkeypatch):
     assert [row["cluster"] for row in rows] == ["3", "-1"]
     # the posts behind the file come from the archive two steps up
     assert rows[0]["post_ids"] == "p1, p2"
+    # the archive does not know the second file, so it belongs to no post
+    assert rows[1]["post_ids"] == ""
+    assert [annotation["item_id"] for annotation in annotations] == ["p1", "p2"]
+    assert any("1 files could not be linked" in message for message in processor.dataset.messages)
 
 
 # --------------------------------------------------------------------------- #
