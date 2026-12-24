@@ -371,7 +371,8 @@ class EmbedMedia(BasicProcessor):
         max_processed = items_to_read(self.parameters, self.config, MAX_MEDIA_TO_EMBED, self.source_dataset.num_rows)
 
         staging_area = self.dataset.get_staging_area()
-        output_path = staging_area.joinpath(self.working_filename)
+        # in a folder of its own, because a media file can have the same name
+        output_path = self.dataset.get_staging_area().joinpath(self.working_filename)
 
         # the posts behind each file are what later steps (clustering annotations, plotting by a post's date) need
         media_metadata = self.load_media_metadata()

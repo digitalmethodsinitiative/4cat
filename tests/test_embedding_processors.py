@@ -2072,31 +2072,30 @@ class ScriptedClient:
         return [[0.1, 0.2]]
 
 
-def run_media_embedder(tmp_path, monkeypatch, script):
-    """Embed one small image per script entry; return the processor."""
+def run_media_embedder(tmp_path, monkeypatch, script, names=None):
+    """
+    Embed one small image per script entry; return the processor.
+
+    :param list names:  File names of the images, if they matter
+    """
+    import tempfile
+    from types import SimpleNamespace
     from PIL import Image
     from processors.machine_learning import embed_media
 
     monkeypatch.setattr(embed_media.time, "sleep", lambda seconds: None)
 
-    media = tmp_path / "images"
-    media.mkdir()
-
-    class MediaItem:
-        def __init__(self, file):
-            self.file = file
-
-    items = []
-    for index in range(len(script)):
-        path = media / f"img{index:03d}.jpg"
-        Image.new("RGB", (40, 30), (index % 255, 80, 120)).save(path)
-        items.append(MediaItem(path))
+    names = names or [f"img{index:03d}.jpg" for index in range(len(script))]
 
     class Archive:
-        num_rows = len(items)
+        num_rows = len(names)
 
-        def iterate_items(self, processor=None, **kwargs):
-            return iter(items)
+        def iterate_items(self, processor=None, staging_area=None, **kwargs):
+            # one file at a time in the given folder, as a real archive does
+            for index, name in enumerate(names):
+                path = staging_area / name
+                Image.new("RGB", (40, 30), (index % 255, 80, 120)).save(path)
+                yield SimpleNamespace(file=path)
 
         def read_media_metadata(self, filename=None):
             # an archive without metadata, which is normal for uploaded media
@@ -2105,6 +2104,10 @@ def run_media_embedder(tmp_path, monkeypatch, script):
     class Output(FakeDataset):
         def finish_with_warning(self, rows, warning):
             self.num_rows, self.warning = rows, warning
+
+        def get_staging_area(self):
+            # a new folder each time, like that of a real dataset
+            return Path(tempfile.mkdtemp(dir=tmp_path))
 
     processor = EmbedImages.__new__(EmbedImages)
     processor.dataset = Output(tmp_path, name="embeddings")
@@ -2121,6 +2124,14 @@ def run_media_embedder(tmp_path, monkeypatch, script):
 def read_rows(processor):
     with processor.dataset.path.open(encoding="utf-8") as infile:
         return [json.loads(line) for line in infile]
+
+
+def test_files_named_like_the_working_file_are_embedded(tmp_path, monkeypatch):
+    names = ["a.jpg", EmbedImages.working_filename, "z.jpg"]
+    rows = read_rows(run_media_embedder(tmp_path, monkeypatch, [True] * 3, names=names))
+
+    assert [(row["filename"], row["embedding_error"]) for row in rows] == [(name, "") for name in names]
+    assert all(row["embedding"] for row in rows)
 
 
 def test_files_that_are_too_long_do_not_stop_a_run(tmp_path, monkeypatch):
