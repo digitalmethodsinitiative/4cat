@@ -2745,6 +2745,59 @@ def test_a_yes_no_column_decides_the_half(tmp_path):
     assert payload["halves"] == {"top": "original_sound: yes", "bottom": "original_sound: no"}
 
 
+def split_with_missing_values(tmp_path, values, **parameters):
+    """Run the streams plot, split by a yes/no column with these values, one post per day."""
+    top = [Item({"id": f"p{index}", "timestamp": f"2024-01-0{index + 1} 10:00:00", "verified": value, "views": index})
+           for index, value in enumerate(values)]
+    items = [Item({"id": f"p{index}", "text": f"text {index}", "embedding": [1.0, index / 10, 0.3]})
+             for index in range(len(values))]
+    return run_streams(tmp_path, items, top, source_type="text-embeddings",
+                       **{"split": "column", "split_column": "verified", **parameters})
+
+
+def test_posts_without_a_value_to_split_by_are_left_out(tmp_path):
+    from common.lib.item_mapping import MissingMappedField
+
+    values = ["yes", "no", MissingMappedField(False), MissingMappedField(False), "yes", ""]
+    processor, payload = split_with_missing_values(tmp_path, values)
+
+    # an empty value does count as 'no'
+    assert [point[2] for point in payload["points"]] == [1, -1, 1, -1]
+    assert payload["halves"] == {"top": "verified: yes", "bottom": "verified: no"}
+    assert processor.dataset.warning == "2 posts had no value for 'verified' and were left out."
+
+    # the others stay at the same distance
+    _, everything = split_with_missing_values(tmp_path, values, split_missing="row")
+    distances = [point[1] for point in everything["points"]]
+    assert [point[1] for point in payload["points"]] == [distances[index] for index in (0, 1, 4, 5)]
+
+    # nothing is left out if the column is not used
+    processor, payload = split_with_missing_values(tmp_path, values, split="alternate")
+    assert len(payload["points"]) == 6 and processor.dataset.warning is None
+
+    # too few posts left to plot
+    processor, _ = split_with_missing_values(tmp_path, values[:4])
+    assert processor.dataset.error.startswith("Only 2 items have a value for 'verified'")
+
+
+def test_posts_without_a_value_to_split_by_can_get_their_own_row(tmp_path):
+    from common.lib.item_mapping import MissingMappedField
+
+    values = ["yes", "no", MissingMappedField(False), MissingMappedField(False), "yes", ""]
+    processor, payload = split_with_missing_values(tmp_path, values, split_missing="row")
+
+    assert [point[2] for point in payload["points"]] == [1, -1, 0, 0, 1, -1]
+    assert payload["halves"]["unknown"] == "verified: unknown"
+    assert processor.dataset.warning is None
+    assert ["verified: unknown" in label for label in payload["labels"]] == [False, False, True, True, False, False]
+    # with a trend line of its own
+    assert {line["side"]: len(line["points"]) for line in payload["trend"]} == {-1: 2, 0: 2, 1: 2}
+
+    # no row if there is nothing to put in it
+    _, payload = split_with_missing_values(tmp_path, ["yes", "no", "yes", "no"], split_missing="row")
+    assert "unknown" not in payload["halves"]
+
+
 def test_streams_can_be_sized_by_a_column(tmp_path):
     items, top = stream_items()
     processor, payload = run_streams(tmp_path, items, top, size_column="views", size_scale="log", clusters="0")

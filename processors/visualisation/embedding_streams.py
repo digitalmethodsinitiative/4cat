@@ -44,6 +44,9 @@ REFERENCES = {
 # anything else that is present counts as true
 FALSE_VALUES = {"false", "no", "0", "none", "null", "n", "f"}
 
+# Stands in for a value that the platform did not send
+UNKNOWN = object()
+
 # Colour of points and trend lines when not coloured by cluster
 DEFAULT_COLOUR = "#285ca8"
 
@@ -169,6 +172,15 @@ class EmbeddingStreams(EmbeddingMap):
             },
             "split_column": {
                 **column_option("Split by column", "Column of the original dataset that decides top/bottom placement."),
+                "requires": "split==column",
+            },
+            "split_missing": {
+                "type": UserInput.OPTION_CHOICE,
+                "help": "Posts without a value to split by",
+                "options": {"leave_out": "Leave them out", "row": "Show them in a separate row"},
+                "default": "leave_out",
+                "tooltip": "What to do with posts for which the platform did not send this value, so that it is not "
+                           "known if it is yes or no. An empty value counts as 'no'.",
                 "requires": "split==column",
             },
             "trend_lines": {
@@ -406,19 +418,21 @@ class EmbeddingStreams(EmbeddingMap):
         split_column = parameters.get("split_column") if parameters.get("split") == "column" else None
         size_column = parameters.get("size_column")
         wanted = {post_id for record in records for post_id in record["post_ids"]}
-        rows = self.read_columns([time_column, split_column, size_column], wanted)
+        # an empty value counts as 'no' when splitting by a column, but a missing
+        # one is unknown
+        rows = self.read_columns([time_column, split_column, size_column], wanted, keep_empty=split_column)
 
         point_records, raw_times, raw_splits, raw_sizes = [], [], [], []
         missing = 0
         for index, record in enumerate(records):
             for post_id in record["post_ids"]:
                 row = rows.get(post_id, {})
-                if time_column not in row:
+                if row.get(time_column) in (None, ""):
                     missing += 1
                     continue
                 point_records.append(index)
                 raw_times.append(row[time_column])
-                raw_splits.append(row.get(split_column))
+                raw_splits.append(row.get(split_column, UNKNOWN))
                 raw_sizes.append(row.get(size_column))
 
         if not point_records:
@@ -467,6 +481,19 @@ class EmbeddingStreams(EmbeddingMap):
                       if str(records[point_records[index]].get("id")) == reference_record_id]
 
         keep = ~np.isnan(distances)
+
+        # leave out posts without a value to split by only now, so that the
+        # others keep their distance
+        without_split = 0
+        if split_column and parameters.get("split_missing", "leave_out") != "row":
+            known = np.asarray([value is not UNKNOWN for value in raw_splits])
+            without_split = int((keep & ~known).sum())
+            keep &= known
+            if without_split and keep.sum() < 3:
+                self.dataset.finish_with_error(f"Only {keep.sum():,} items have a value for '{split_column}', and a "
+                                               f"plot needs at least 3. Split by another column, or show posts "
+                                               f"without a value in a separate row.")
+                return
         if keep.sum() < 3:
             self.dataset.finish_with_error("Not enough items could be measured against the reference to build a plot.")
             return
@@ -482,7 +509,7 @@ class EmbeddingStreams(EmbeddingMap):
         raw_splits = [raw_splits[index] for index in order]
 
         if split_column:
-            sides = [1 if self.is_true(value) else -1 for value in raw_splits]
+            sides = [0 if value is UNKNOWN else 1 if self.is_true(value) else -1 for value in raw_splits]
             halves = {"top": f"{split_column}: yes", "bottom": f"{split_column}: no"}
         else:
             # alternate within each cluster: alternating over all points would
@@ -509,6 +536,10 @@ class EmbeddingStreams(EmbeddingMap):
             renumber = {old: new for new, old in enumerate(shown)}
             marked = [renumber[index] for index in marked if index in renumber]
 
+        # the separate row is only drawn if there is something to put in it
+        if 0 in sides:
+            halves["unknown"] = f"{split_column}: unknown"
+
         axis = self.build_axis(raw_times, "value", time_column)
         extent = max(1.0, float(distances.max()))
 
@@ -528,7 +559,9 @@ class EmbeddingStreams(EmbeddingMap):
             if clusters is not None:
                 label += f"\n{self.cluster_label(clusters[index])}"
             if split_column:
-                label += f"\n{split_column}: {self.shorten(raw_splits[index] if raw_splits[index] is not None else '')}"
+                value = raw_splits[index]
+                value = "unknown" if value is UNKNOWN else self.shorten(value if value is not None else "")
+                label += f"\n{split_column}: {value}"
             if sizing and size_column != split_column:
                 label += f"\n{sizing['notes'][index]}"
             if index in marked:
@@ -551,6 +584,8 @@ class EmbeddingStreams(EmbeddingMap):
             window = "each cluster's first time window" if per_cluster else "the first time window"
             warnings.append(f"{excluded:,} items in {window} have no previous window to compare with and were left "
                             f"out.")
+        if without_split:
+            warnings.append(f"{without_split:,} posts had no value for '{split_column}' and were left out.")
         if sizing:
             warnings.extend(sizing["warnings"])
         for warning in warnings:
@@ -820,11 +855,16 @@ HTML_TEMPLATE_STREAMS = """<meta charset="utf-8">
         draw();
     }
 
-    // time (0-1) and signed distance -> canvas pixels: the reference is the
-    // horizontal middle, distance grows towards the top and the bottom
+    // items for which the value to split by is unknown (side 0) get a row of
+    // their own at the bottom, as high as the two halves
+    var GAP = data.halves.unknown ? 0.07 : 0, ROW = data.halves.unknown ? (1 - GAP) / 3 : 0.5;
+
+    // time (0-1) and distance -> canvas pixels: the reference is the line
+    // between the two halves, distance grows towards the top and the bottom.
+    // In the row for unknown values it is the bottom line
     function toScreen(x, distance, side) {
         var plotW = width - LEFT - RIGHT, plotH = height - TOP - BOTTOM;
-        var y = 0.5 - side * Math.min(distance, extent) / extent / 2;
+        var y = (side ? ROW : 1) - (side || 1) * Math.min(distance, extent) / extent * ROW;
         return [LEFT + x * plotW * view.scale + view.x, TOP + y * plotH * view.scale + view.y];
     }
     function project(i) { return toScreen(points[i][0], points[i][1], points[i][2]); }
@@ -857,7 +897,7 @@ HTML_TEMPLATE_STREAMS = """<meta charset="utf-8">
         var steps = [0.25, 0.5, 0.75, 1];
         if (extent > 1) steps.push(extent);
         steps.forEach(function (d) {
-            [1, -1].forEach(function (side) {
+            (data.halves.unknown ? [1, -1, 0] : [1, -1]).forEach(function (side) {
                 var y = toScreen(0, d, side)[1];
                 if (y < TOP || y > plotBottom) return;
                 ctx.strokeStyle = "#ececf0"; line(LEFT, y, width - RIGHT, y);
@@ -866,16 +906,21 @@ HTML_TEMPLATE_STREAMS = """<meta charset="utf-8">
         });
 
         // the reference itself
-        var mid = toScreen(0, 0, 1)[1];
-        if (mid >= TOP && mid <= plotBottom) {
-            ctx.strokeStyle = "#33333a"; ctx.lineWidth = 1.5; line(LEFT, mid, width - RIGHT, mid);
-            ctx.fillText("0", LEFT - 6, mid);
-        }
+        (data.halves.unknown ? [1, 0] : [1]).forEach(function (side) {
+            var zero = toScreen(0, 0, side)[1];
+            if (zero < TOP || zero > plotBottom + 1) return;
+            ctx.strokeStyle = "#33333a"; ctx.lineWidth = 1.5; line(LEFT, zero, width - RIGHT, zero);
+            ctx.fillText("0", LEFT - 6, zero);
+        });
 
         // what the halves stand for
         ctx.textAlign = "left"; ctx.fillStyle = "#8a8a92";
         ctx.fillText("\\u25b2 " + data.halves.top, LEFT + 6, TOP + 10);
-        ctx.fillText("\\u25bc " + data.halves.bottom, LEFT + 6, plotBottom - 10);
+        if (data.halves.unknown) {
+            var bottomEdge = toScreen(0, extent, -1)[1], unknownEdge = toScreen(0, extent, 0)[1];
+            ctx.fillText("\\u25bc " + data.halves.bottom, LEFT + 6, bottomEdge - 10);
+            ctx.fillText("? " + data.halves.unknown, LEFT + 6, unknownEdge + 10);
+        } else ctx.fillText("\\u25bc " + data.halves.bottom, LEFT + 6, plotBottom - 10);
 
         // time ticks
         ctx.fillStyle = "#55555c"; ctx.textAlign = "center"; ctx.textBaseline = "top"; ctx.lineWidth = 1;
@@ -1075,6 +1120,8 @@ HTML_TEMPLATE_STREAMS = """<meta charset="utf-8">
             key.appendChild(swatch); key.appendChild(document.createTextNode(entry[0]));
             legend.appendChild(key);
         });
+        // at the bottom it would cover the zero line of the separate row
+        if (data.halves.unknown) { legend.style.top = "44px"; legend.style.bottom = "auto"; }
         legend.hidden = false;
     }
 

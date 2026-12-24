@@ -496,12 +496,14 @@ class EmbeddingMap(BasicProcessor):
 
         return unlinked
 
-    def read_columns(self, columns: list, wanted: set) -> dict:
+    def read_columns(self, columns: list, wanted: set, keep_empty: str | None = None) -> dict:
         """
         Read columns of the original dataset for the given posts, in one pass.
 
         :param list columns:  Columns to read; empty names are skipped
         :param set wanted:  IDs of the posts to read them for
+        :param str|None keep_empty:  Column for which an empty value means
+          something, so that only missing values are left out
         :return dict:  `{post id: {column: value}}`, leaving out empty and
           missing values
         """
@@ -523,10 +525,10 @@ class EmbeddingMap(BasicProcessor):
             if post_id not in wanted or post_id in rows:
                 continue
 
-            values = {column: item.get(column) for column in columns}
+            values = {column: item[column] for column in columns
+                      if column in item and not isinstance(item[column], MissingMappedField)}
             rows[post_id] = {column: value for column, value in values.items()
-                             if value is not None and not isinstance(value, MissingMappedField)
-                             and str(value).strip() != ""}
+                             if column == keep_empty or (value is not None and str(value).strip() != "")}
             if len(rows) == len(wanted):
                 break
 
