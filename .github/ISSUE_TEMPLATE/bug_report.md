@@ -27,7 +27,7 @@ A clear and concise description of what you expected to happen.
  - What version of 4CAT are you using? Find the version here:
    - In the latest versions of 4CAT, the version number is visible at the bottom of the interface
    - If you don't see the version there, that in itself is useful information
-   - If you are using [Zeeschuimer](github.com/digitalmethodsinitiative/zeeschuimer), include its version number as well. Find it at the top of the interface.
+   - If you are using [Zeeschuimer](https://github.com/digitalmethodsinitiative/zeeschuimer), include its version number as well. Find it at the top of the interface.
  - If accessing via your own server/desktop, what is the environment (e.g. the operating system) and are you using Docker?
 
 **Screenshots, links to datasets, and any additional context**
